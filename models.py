@@ -10,6 +10,7 @@ from sklearn.metrics import accuracy_score
 
 import os
 import pandas as pd
+import pandas_ta as ta
 import numpy as np
 
 
@@ -30,6 +31,95 @@ def download_dataset():
     path = kagglehub.dataset_download("borismarjanovic/price-volume-data-for-all-us-stocks-etfs")
     print("Path to dataset files:", path)
     return path
+
+# TODO: Rever consoante especificação (incluindo feature_columns)
+def generate_features(df):
+    # ============= TREND INDICATORS =============
+    # Simple Moving Averages
+    df['SMA_10'] = ta.sma(df['Close'], length=10)
+    df['SMA_20'] = ta.sma(df['Close'], length=20)
+    df['SMA_50'] = ta.sma(df['Close'], length=50)
+    
+    # Exponential Moving Averages
+    df['EMA_12'] = ta.ema(df['Close'], length=12)
+    df['EMA_26'] = ta.ema(df['Close'], length=26)
+    df['EMA_20'] = ta.ema(df['Close'], length=20)
+    
+    # Moving Average Crossovers (features)
+    #df['SMA_20_50_ratio'] = df['SMA_20'] / df['SMA_50']  # Golden/Death cross indicator
+    #df['EMA_12_26_ratio'] = df['EMA_12'] / df['EMA_26']  # MACD without smoothing
+    
+    # ============= MOMENTUM INDICATORS =============
+    # RSI
+    df['RSI_7'] = ta.rsi(df['Close'], length=7)  # Shorter period RSI
+    df['RSI_14'] = ta.rsi(df['Close'], length=14)
+    
+    # Stochastic Oscillator (%K, %D)
+    stoch = ta.stoch(df['High'], df['Low'], df['Close'], k=14, d=3, smooth_k=3)
+    df = pd.concat([df, stoch], axis=1)  # Adds STOCHk_14_3_3 and STOCHd_14_3_3
+    
+
+    # ============= MACD =============
+    macd = ta.macd(df['Close'], fast=12, slow=26, signal=9)
+    df = pd.concat([df, macd], axis=1)  # Adds MACD_12_26_9, MACDs_12_26_9, MACDh_12_26_9
+    
+    # Additional MACD features
+    df['MACD_histogram'] = df['MACDh_12_26_9']
+    df['MACD_signal_diff'] = df['MACD_12_26_9'] - df['MACDs_12_26_9']
+    df['MACD_histogram_change'] = df['MACDh_12_26_9'].diff()
+    
+    # ============= VOLATILITY INDICATORS =============
+    # Bollinger Bands
+    bbands = ta.bbands(df['Close'], length=20, std=2)
+    df = pd.concat([df, bbands], axis=1)  # Adds BBL_20_2.0_2.0, BBM_20_2.0, BBU_20_2.0_2.0, BBB_20_2.0_2.0, BBP_20_2.0_2.0
+    
+    # Bollinger Band features
+    df['BB_position'] = (df['Close'] - df['BBL_20_2.0_2.0']) / (df['BBU_20_2.0_2.0'] - df['BBL_20_2.0_2.0'])  # Position within bands
+    df['BB_width'] = (df['BBU_20_2.0_2.0'] - df['BBL_20_2.0_2.0']) / df['BBM_20_2.0_2.0']  # Band width percentage
+    
+    # Average True Range (ATR)
+    df['ATR_14'] = ta.atr(df['High'], df['Low'], df['Close'], length=14)
+    df['ATR_7'] = ta.atr(df['High'], df['Low'], df['Close'], length=7)
+    
+    # Normalized ATR (volatility relative to price)
+    df['ATR_percent'] = df['ATR_14'] / df['Close'] * 100
+    
+    # ============= VOLUME INDICATORS =============
+    # On-Balance Volume (OBV)
+    df['OBV'] = ta.obv(df['Close'], df['Volume'])
+    df['OBV_EMA'] = ta.ema(df['OBV'], length=20)  # Smoothed OBV
+    df['OBV_ratio'] = df['OBV'] / df['OBV_EMA']  # OBV momentum
+    
+    # Volume indicators
+    #df['Volume_SMA'] = ta.sma(df['Volume'], length=20)
+    #df['Volume_ratio'] = df['Volume'] / df['Volume_SMA']  # Volume relative to average
+    #df['Volume_ROC'] = df['Volume'].pct_change(periods=5)  # Volume rate of change
+    
+    # ============= DMI (Directional Movement Index) =============
+    # DMI components
+    #dmi = ta.dm(df['High'], df['Low'], df['Close'], length=14)  # Adds DMP_14, DMN_14
+    dmi = ta.dm(df['High'], df['Low'], length=14)  # Adds DMP_14, DMN_14
+    df = pd.concat([df, dmi], axis=1)
+    
+    # ADX (Average Directional Index)
+    #adx = ta.adx(df['High'], df['Low'], df['Close'], length=14)
+    #df = pd.concat([df, adx], axis=1)  # Adds ADX_14, DMP_14, DMN_14
+    
+    # DMI features
+    df['DMI_diff'] = df['DMP_14'] - df['DMN_14']  # Directional difference
+    df['DMI_strength'] = (df['DMP_14'] + df['DMN_14']) / 2  # Average directional strength
+    
+    
+    # ============= PRICE-BASED FEATURES =============
+    # Returns and volatility
+    # Create features
+    df['Returns'] = df['Close'].pct_change()            # Daily returns
+    df['Volume_Change'] = df['Volume'].pct_change()     # Volume change
+    df['High-Low'] = df['High'] - df['Low']             # Daily range
+    df['Close-Open'] = df['Close'] - df['Open']         # Daily change
+
+    
+    return df
 
 # TODO: Adaptar ao desejado
 def clean_data(df):
@@ -82,36 +172,76 @@ def load_and_prepare_data(dataset_path):
     df['Date'] = pd.to_datetime(df['Date'])
     df = df.sort_values('Date')
     
-    # Create features
-    df['Returns'] = df['Close'].pct_change()            # Daily returns
-    df['Volume_Change'] = df['Volume'].pct_change()     # Volume change
-    df['High-Low'] = df['High'] - df['Low']             # Daily range
-    df['Close-Open'] = df['Close'] - df['Open']         # Daily change
-    
-    # Create lag features (previous days)
-    for lag in [1, 2, 3, 5]:
-        df[f'Return_lag_{lag}'] = df['Returns'].shift(lag)
-        df[f'Volume_lag_{lag}'] = df['Volume_Change'].shift(lag)
-    
+    df = generate_features(df)
+
     # Create target: 1 if next day close > today's close, else 0
     df['Target'] = (df['Close'].shift(-1) > df['Close']).astype(int)
-    
     
     # Clean the data
     print("Cleaning data...")
     df = clean_data(df)
 
-    # Select features for training
-    feature_columns = ['Returns', 'Volume_Change', 'High-Low', 'Close-Open']
-    feature_columns.extend([f'Return_lag_{lag}' for lag in [1, 2, 3, 5]])
-    feature_columns.extend([f'Volume_lag_{lag}' for lag in [1, 2, 3, 5]])
-    
+    feature_columns = [
+        # Price-based
+        'Returns', 'Volume_Change', 'High-Low', 'Close-Open',
+        
+        # Moving Averages
+        'SMA_10', 'SMA_20', 'SMA_50',
+        'EMA_12', 'EMA_20', 'EMA_26',
+        #'SMA_20_50_ratio', 'EMA_12_26_ratio',
+        
+        # Momentum
+        'RSI_14', 'RSI_7',
+        'STOCHk_14_3_3', 'STOCHd_14_3_3',
+        #'Williams_%R',
+        
+        # MACD
+        'MACD_12_26_9', 'MACDs_12_26_9', 'MACDh_12_26_9',
+        'MACD_signal_diff', 'MACD_histogram_change',
+        
+        # Volatility
+        'ATR_14', 'ATR_7', 'ATR_percent',
+        'BB_position', 'BB_width',
+        'BBP_20_2.0_2.0',  # Bollinger Band %B
+        
+        # Volume
+        'OBV', 'OBV_ratio',
+        #'Volume_ratio', 'Volume_ROC',
+        #'Volume_price_trend', 'OBV_price_trend',
+        
+        # DMI/ADX
+        #'ADX_14', 'DMP_14', 'DMN_14',
+        'DMI_diff', 'DMI_strength'
+    ]
+
+    """
+    # Add lag features for key indicators
+    for lag in [1, 2, 3, 5]:
+        df[f'Returns_lag_{lag}'] = df['Returns'].shift(lag)
+        df[f'RSI_lag_{lag}'] = df['RSI_14'].shift(lag)
+        df[f'Volume_ratio_lag_{lag}'] = df['Volume_ratio'].shift(lag)
+        df[f'ATR_lag_{lag}'] = df['ATR_percent'].shift(lag)
+        feature_columns.extend([f'Returns_lag_{lag}', f'RSI_lag_{lag}', 
+                               f'Volume_ratio_lag_{lag}', f'ATR_lag_{lag}'])
+    """
+
     X = df[feature_columns]
     y = df['Target']
-    
+
+    # Remove any remaining NaN values
+    valid_idx = ~(X.isnull().any(axis=1) | y.isnull())
+    X = X[valid_idx]
+    y = y[valid_idx]
+
     print(f"Dataset shape: {X.shape}")
+    print(f"Number of features: {len(feature_columns)}")
     print(f"Class distribution:\n{y.value_counts(normalize=True)}")
-    
+
+    # Optional: Scale the features
+    # scaler = StandardScaler()
+    # X_scaled = pd.DataFrame(scaler.fit_transform(X), columns=X.columns, index=X.index)
+    # return X_scaled, y, scaler
+        
     return X, y
 
 
