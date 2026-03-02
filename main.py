@@ -1,47 +1,13 @@
-# Modelos
-import xgboost as xgb
-from sklearn.ensemble import RandomForestClassifier
-from sklearn import svm
-
 # TODO: RETIRAR DATASET DE TESTE
 import kagglehub
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
 
 import os
 import pandas as pd
 import pandas_ta as ta
 import numpy as np
 
-
-# MODELOS
-# TODO: Ver (e adicionar) parametros, etc...
-models = {
-    'svm_model': make_pipeline(
-        StandardScaler(),  # SVM requires scaled features!
-        svm.SVC(
-        kernel='rbf',
-        probability=True,
-        random_state=42
-        )
-    ),
-
-    'xgb_model': xgb.XGBClassifier(
-        objective='binary:logistic', 
-        eval_metric='logloss', 
-        random_state=42
-    ),
-    
-    'rf_model': RandomForestClassifier(
-        max_depth=5,      # <---- Ver tambem para os outros
-        random_state=42
-    )
-}
-#num_round = 10
-#xgb_model = xgb.train(param, dtrain, num_round, evallist)
-
+from sklearn.model_selection import train_test_split
+from ml_ensemble import Ensemble
 
 def download_dataset():
     path = kagglehub.dataset_download("borismarjanovic/price-volume-data-for-all-us-stocks-etfs")
@@ -292,46 +258,35 @@ def load_and_prepare_data(dataset_path):
     return X, y
 
 
-# TODO: Passar treino para outro ficheiro?
-def predict(X,y):
-    # TODO: Ver parametros
-    # Split the data (keeping temporal order)
-    split_idx = int(len(X) * 0.8)
-    X_train, X_test = X[:split_idx], X[split_idx:]
-    y_train, y_test = y[:split_idx], y[split_idx:]
-    
-    print(f"Training samples: {len(X_train)}")
-    print(f"Testing samples: {len(X_test)}")
-    print(f"\n============== RESULTS ====================\n")
-
-    for name, model in models.items():
-        # Treino
-        model.fit(X_train, y_train)
-
-        # Prediction
-        y_pred = model.predict(X_test)
-
-        accuracy = accuracy_score(y_test, y_pred)
-        print(f"Accuracy of {name}: {accuracy:.4f}")
-        
-        probabilities = model.predict_proba(X_test)
-        print(f"Probabilities shape: {probabilities.shape}")
-
-    # TODO: Adicionar soft voting
-
-
 def main():
-    # Download dataset
-    #print("Downloading dataset...")
-    dataset_path = download_dataset()
-    
     # Load and prepare data
     print("\nLoading and preparing data...")
+    dataset_path = download_dataset()
     X, y = load_and_prepare_data(dataset_path)
     
-    # Run predictions
-    print("\nRunning predictions...")
-    predict(X, y)
+    # TODO: Ver parametros, inserir em load data
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, 
+        test_size=0.2,      # 20% for testing
+        random_state=42,     # Reproducibility
+        stratify=y          # Maintain class distribution
+    )
+    print(f"Training samples: {len(X_train)}")
+    print(f"Testing samples: {len(X_test)}")
+    
+    
+    # CHANGE IF MODEL IS NOT PRETRAINED
+    pretrained = True 
+
+    if not pretrained:
+        # Trains and serializes model
+        ensemble = Ensemble(X_train,y_train)
+    else:
+        # Loads the model
+        ensemble = Ensemble()
+
+    # Predictions
+    ensemble.predict(X_test,y_test)
 
     # Generate trade using DCA
     # print("\n"Creating execution parameters")
