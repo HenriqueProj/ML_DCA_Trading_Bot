@@ -7,6 +7,8 @@ from sklearn import svm
 import kagglehub
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 import os
 import pandas as pd
@@ -15,13 +17,27 @@ import numpy as np
 
 
 # MODELOS
-# TODO: Ver parametros, etc...
+# TODO: Ver (e adicionar) parametros, etc...
 models = {
-    'svm_model': svm.SVC(),
+    'svm_model': make_pipeline(
+        StandardScaler(),  # SVM requires scaled features!
+        svm.SVC(
+        kernel='rbf',
+        probability=True,
+        random_state=42
+        )
+    ),
 
-    'xgb_model': xgb.XGBClassifier(objective='binary:logistic', eval_metric='logloss', random_state=42),
+    'xgb_model': xgb.XGBClassifier(
+        objective='binary:logistic', 
+        eval_metric='logloss', 
+        random_state=42
+    ),
     
-    'rf_model': RandomForestClassifier(max_depth=2, random_state=0)
+    'rf_model': RandomForestClassifier(
+        max_depth=5,      # <---- Ver tambem para os outros
+        random_state=42
+    )
 }
 #num_round = 10
 #xgb_model = xgb.train(param, dtrain, num_round, evallist)
@@ -263,8 +279,12 @@ def predict(X,y):
 
         # Prediction
         y_pred = model.predict(X_test)
+
         accuracy = accuracy_score(y_test, y_pred)
         print(f"Accuracy of {name}: {accuracy:.4f}")
+        
+        probabilities = model.predict_proba(X_test)
+        print(f"Probabilities shape: {probabilities.shape}")
 
     # TODO: Adicionar soft voting
 
