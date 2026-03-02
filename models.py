@@ -48,6 +48,53 @@ def download_dataset():
     print("Path to dataset files:", path)
     return path
 
+def load_dataset(dataset_path):
+    """
+    Load and prepare ALL stock data from the dataset
+    Adds a 'Stock' column to identify which stock each row belongs to
+    """
+    
+    stocks_dir = os.path.join(dataset_path, "Stocks")
+    all_stocks_df = pd.DataFrame()
+    
+    # Get all stock files
+    stock_files = os.listdir(stocks_dir)
+    print(f"Found {len(stock_files)} stock files")
+    
+    # Load 1000 files
+    for i, stock_file in enumerate(stock_files):
+        if i > 5:  # Custom limit
+            print(f"Processed {i-1} files")
+            break
+            
+        file_path = os.path.join(stocks_dir, stock_file)
+        
+        try:
+            # Extract stock symbol from filename (remove .us.txt)
+            stock_symbol = stock_file.replace('.us.txt', '')
+            
+            # Load the stock data
+            df = pd.read_csv(file_path)
+            
+            # Add stock identifier column
+            df['Stock'] = stock_symbol
+            
+            # Add date column if not already datetime
+            df['Date'] = pd.to_datetime(df['Date'])
+            
+            # Append to main dataframe
+            all_stocks_df = pd.concat([all_stocks_df, df], ignore_index=True)
+            
+        except Exception as e:
+            print(f"Error loading {stock_file}: {e}")
+            continue
+    
+    # Sort by stock and date
+    all_stocks_df = all_stocks_df.sort_values(['Stock', 'Date'])
+    
+    return all_stocks_df
+
+
 # TODO: Rever consoante especificação (incluindo feature_columns)
 def generate_features(df):
     # ============= TREND INDICATORS =============
@@ -170,23 +217,7 @@ def load_and_prepare_data(dataset_path):
     We'll predict if stock price goes up or down next day
     """
     
-    # Example: Load Apple stock data (you can change to any stock)
-    stock_file = os.path.join(dataset_path, "Stocks", "aapl.us.txt")
-    
-    if not os.path.exists(stock_file):
-        # If specific stock not found, use the first available stock
-        stocks_dir = os.path.join(dataset_path, "Stocks")
-        stock_files = os.listdir(stocks_dir)
-        if stock_files:
-            stock_file = os.path.join(stocks_dir, stock_files[0])
-            print(f"Using stock file: {stock_files[0]}")
-    
-    # Load the data
-    df = pd.read_csv(stock_file)
-    
-    # Sort by date
-    df['Date'] = pd.to_datetime(df['Date'])
-    df = df.sort_values('Date')
+    df = load_dataset(dataset_path)
     
     df = generate_features(df)
 
