@@ -8,7 +8,6 @@ from sklearn.preprocessing import StandardScaler
 
 import joblib
 
-
 class Ensemble():
     def __init__(self, X=None, y=None):
         # If X and y were passed to the constructor, train model. Else, load pretrained model from file
@@ -25,20 +24,21 @@ class Ensemble():
             svm.SVC(
                 kernel='rbf',
                 probability=True,
-                random_state=42
+                random_state=42,
+                verbose=2
             )
         )
         xgb_model = xgb.XGBClassifier(
             objective='binary:logistic', 
             eval_metric='logloss', 
-            random_state=42
+            random_state=42,
+            verbosity=2,   
         )   
         rf_model = RandomForestClassifier(
             max_depth=5,      # <---- Ver tambem para os outros
-            random_state=42
+            random_state=42,
+            verbose=2
         )
-        #num_round = 10
-        #xgb_model = xgb.train(param, dtrain, num_round, evallist)
 
         ensemble = VotingClassifier(
             estimators=[('rf', rf_model), ('xgb', xgb_model), ('svm', svm_model)],
@@ -63,3 +63,8 @@ class Ensemble():
 
         accuracy = accuracy_score(y, y_pred)
         print(f"Ensemble accuracy: {accuracy:.4f}\n")
+
+    def predict(self, X):
+        y_pred = self.ensemble.predict(X)
+
+        return y_pred
