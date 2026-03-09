@@ -9,9 +9,9 @@ from datetime import date, timedelta, datetime
 
 class ExecutionLayer:
     # TODO: Track changes in the s&p's constitution
-    #def simulate_portfolio(df, start_date="2004-01-02", end_date="2025-04-09"):
+    def simulate_portfolio(df_, start_date="2004-01-02", end_date="2025-04-09"):
         
-    def simulate_portfolio(df_, start_date="2004-01-02", end_date="2004-01-31"):
+    #def simulate_portfolio(df_, start_date="2004-01-02", end_date="2004-12-31"):
         df = df_.copy()
         
         # Filter to date range first
@@ -22,7 +22,8 @@ class ExecutionLayer:
             
         # Group by date - this automatically handles only dates with data
         ensemble = Ensemble()
-        daily_portfolio = {}
+        capital = 1000
+        open_positions = {}
         total_predictions = 0
         
         # Sort dates for chronological processing
@@ -33,40 +34,70 @@ class ExecutionLayer:
             
             # Get all stocks for this date
             date_data = df_filtered[df_filtered['Date'] == date]
-            
+
             # Prepare features (exclude non-feature columns)
             feature_cols = [col for col in date_data.columns 
-                        if col not in ['Stock', 'Date']]
+                        if col not in ['Stock', 'Date', 'Open', 'Close']]
             X_pred = date_data[feature_cols]
             
             if len(X_pred) > 0:
                 # Predict for all stocks on this date at once
                 predictions = ensemble.predict(X_pred)
-                
-                # Store predictions
-                date_predictions = {}
+
+                stock_allocation = 0.05*capital 
+
+                # 2 loops: one for sells and one for buys (for better debugging)
+                # Buying loop
+                for idx, (_, row) in enumerate(date_data.iterrows()):
+                    stock = row['Stock']
+                    pred = predictions[idx]   
+                    
+                    if pred == 1 and stock not in open_positions and stock_allocation >= 1 and capital > stock_allocation:
+                        entry_price = row.get('Open', 0)
+                        open_positions[stock] = {"Shares": stock_allocation / entry_price, "Price": entry_price, "Date": date_str}
+                        capital -= stock_allocation
+
+                        print(f"Opened {stock}: Bought on {date_str} at {entry_price}. Current capital: {capital}")
+                    
+                # Selling loop
                 for idx, (_, row) in enumerate(date_data.iterrows()):
                     stock = row['Stock']
                     pred = predictions[idx]
-                    date_predictions[stock] = pred
-                    
-                    # Your portfolio logic here
-                    """
-                    if pred == 1 and stock not in daily_portfolio:
-                        daily_portfolio[stock] = row.get('Open', 0)
-                    elif pred == 0 and stock in daily_portfolio:
+
+                    # Portfolio logic
+                    if pred == 0 and stock in open_positions:
                         # Calculate P&L
-                        entry_price = daily_portfolio.pop(stock)
+                        position_info = open_positions.pop(stock)
+                        
+                        n_shares = position_info["Shares"]
                         exit_price = row.get('Close', 0)
-                        pnl = (exit_price - entry_price) / entry_price
-                        print(f"Closed {stock}: P&L = {pnl:.2%}")
-                    """
-                
-                daily_portfolio[date_str] = date_predictions
-                total_predictions += len(predictions)
-                
+
+                        date_buy = position_info["Date"]
+                        price_buy = position_info["Price"]
+
+                        cashout = n_shares * exit_price
+                        capital += cashout
+
+                        # Increase allocation after a sell
+                        print(f"Closed {stock}: Bought on {date_buy} at {price_buy}, sold on {date_str} at {exit_price}. Current capital: {capital}")
+
+
+        # Time ended - Close all open positions
+        last_date = unique_dates[-1]
+        last_date_str = last_date if isinstance(last_date, str) else last_date.strftime("%Y-%m-%d")
+        last_date_data = df_filtered[df_filtered['Date'] == last_date]
         
-        print(f"Total predictions made: {total_predictions}")
-        print(f"Total trading days: {len(unique_dates)}")
-        
-        return daily_portfolio
+        for stock in open_positions.keys():
+            position_info = open_positions[stock]
+
+            n_shares = position_info["Shares"]
+            exit_price = last_date_data[last_date_data['Stock'] == stock].iloc[0].get('Close')
+
+            date_buy = position_info["Date"]
+            price_buy = position_info["Price"]
+
+            cashout = n_shares * exit_price
+            capital += cashout
+            print(f"Closed {stock} on closing day: Bought on {date_buy} at {price_buy}, sold on {last_date_str} at {exit_price}. Current capital: {capital}")
+                    
+        return capital

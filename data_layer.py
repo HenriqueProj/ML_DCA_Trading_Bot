@@ -23,11 +23,7 @@ class DataLayer:
         print(f"Found {len(stock_files)} stock files")
         
         # Load 1000 files
-        for i, stock_file in enumerate(stock_files):
-            if i > 1000:  # Custom limit
-                print(f"Processed {i-1} files")
-                break
-                
+        for i, stock_file in enumerate(stock_files):                
             file_path = os.path.join(dataset_path, stock_file)
             
             try:
@@ -234,7 +230,7 @@ class DataLayer:
                                 f'Volume_ratio_lag_{lag}', f'ATR_lag_{lag}'])
         """
         
-        metadata = df[['Stock', 'Date']]
+        metadata = df[['Stock', 'Date', 'Open', 'Close']]
         X = df[feature_columns]
         y = df['Target']
         
