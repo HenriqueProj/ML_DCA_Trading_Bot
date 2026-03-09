@@ -15,7 +15,14 @@ def main():
     # TODO: REVER TRAINING E DATASETS USADOS
     # Load and prepare data
     print("\nLoading and preparing data...")
-    X, y, metadata = DataLayer.load_and_prepare_data()
+    
+    # If data is already loaded, put False
+    load_data = False
+    
+    if load_data:
+        X, y, X__with_metadata = DataLayer.load_and_prepare_data()
+    else:
+        X, y, X__with_metadata = DataLayer.load_data_csvs()
 
     """
     # Split using indices
@@ -44,10 +51,6 @@ def main():
     X_test_with_metadata.to_csv("Data/X_test.csv", float_format='%.4f', index=False)
     """
 
-    X__with_metadata = pd.concat([metadata.reset_index(drop=True), 
-                                    X.reset_index(drop=True)], axis=1)
-    X__with_metadata.to_csv("Data/X_test.csv", float_format='%.4f', index=False)
-   
     # CHANGE IF MODEL IS NOT PRETRAINED
     pretrained = True 
 
@@ -61,6 +64,7 @@ def main():
 
     # Predictions
     #ensemble.predict(X_test,y_test)
+    print("Executing!")
     ExecutionLayer.simulate_portfolio(X__with_metadata)
 
     # Generate trade using DCA

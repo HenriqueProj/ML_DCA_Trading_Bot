@@ -6,6 +6,7 @@ import pandas as pd
 import pandas_ta as ta
 import numpy as np
 
+from sklearn.preprocessing import StandardScaler
 
 class DataLayer:
 
@@ -23,7 +24,7 @@ class DataLayer:
         
         # Load 1000 files
         for i, stock_file in enumerate(stock_files):
-            if i > 2:  # Custom limit
+            if i > 1000:  # Custom limit
                 print(f"Processed {i-1} files")
                 break
                 
@@ -232,28 +233,38 @@ class DataLayer:
             feature_columns.extend([f'Returns_lag_{lag}', f'RSI_lag_{lag}', 
                                 f'Volume_ratio_lag_{lag}', f'ATR_lag_{lag}'])
         """
-
+        
         metadata = df[['Stock', 'Date']]
         X = df[feature_columns]
         y = df['Target']
-
-        # Remove any remaining NaN values
-        valid_idx = ~(X.isnull().any(axis=1) | y.isnull())
-        X = X[valid_idx]
-        y = y[valid_idx]
-        metadata = metadata[valid_idx]
-
+        
         print(f"Dataset shape: {X.shape}")
         print(f"Number of features: {len(feature_columns)}")
         print(f"Class distribution:\n{y.value_counts(normalize=True)}")
 
-        # Optional: Scale the features
-        # scaler = StandardScaler()
-        # X_scaled = pd.DataFrame(scaler.fit_transform(X), columns=X.columns, index=X.index)
-        # return X_scaled, y, scaler
-            
-        return X, y, metadata
+        # TODO: Scale the features
+        #scaler = StandardScaler()
+        #X_scaled = pd.DataFrame(scaler.fit_transform(X), columns=X.columns, index=X.index)
+        #return X_scaled, y, scaler
+        X__with_metadata = pd.concat([metadata, X], axis=1)
+        
+        DataLayer.save_data_to_csv(X, y, X__with_metadata)
+
     
+        return X, y, X__with_metadata
+    
+    def save_data_to_csv(X,y,X__with_metadata):
+        X.to_csv("Data/LoadedData/X.csv", float_format='%.4f', index=False)
+        y.to_csv("Data/LoadedData/y.csv", float_format='%.4f', index=False)     
+        X__with_metadata.to_csv("Data/LoadedData/X_with_metadata.csv", float_format='%.4f', index=False)
+
+    def load_data_csvs():
+        X = pd.read_csv("Data/LoadedData/X.csv")
+        y = pd.read_csv("Data/LoadedData/y.csv")
+        X__with_metadata = pd.read_csv("Data/LoadedData/X_with_metadata.csv")
+
+        return X, y, X__with_metadata
+
     """
     def load_sp500_companies():
         sp_file_path="Data/ML_DCA_Trading_Bot/Data/S&P500_Historical_Components_&_Changes(03-10-2025).csv"
