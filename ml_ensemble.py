@@ -25,19 +25,22 @@ class Ensemble():
                 kernel='rbf',
                 probability=True,
                 random_state=42,
-                verbose=2
+                verbose=2,
+                decision_function_shape='ovr'
             )
         )
         xgb_model = xgb.XGBClassifier(
-            objective='binary:logistic', 
-            eval_metric='logloss', 
+            objective='multi:softprob', 
+            eval_metric='mlogloss', 
             random_state=42,
             verbosity=2,   
+            num_class=3
         )   
         rf_model = RandomForestClassifier(
             max_depth=5,      # <---- Ver tambem para os outros
             random_state=42,
-            verbose=2
+            verbose=2,
+            #n_classes=3
         )
 
         ensemble = VotingClassifier(

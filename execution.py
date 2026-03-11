@@ -9,9 +9,9 @@ from datetime import date, timedelta, datetime
 
 class ExecutionLayer:
     # TODO: Track changes in the s&p's constitution
-    def simulate_portfolio(df_, start_date="2004-01-02", end_date="2025-04-09"):
+    #def simulate_portfolio(df_, start_date="2004-01-02", end_date="2025-04-09"):
         
-    #def simulate_portfolio(df_, start_date="2004-01-02", end_date="2004-12-31"):
+    def simulate_portfolio(df_, start_date="2004-01-02", end_date="2004-01-31"):
         df = df_.copy()
         
         # Filter to date range first
@@ -44,7 +44,22 @@ class ExecutionLayer:
                 # Predict for all stocks on this date at once
                 predictions = ensemble.predict(X_pred)
 
+                print(f"\nDate: {date_str}")
+                print(f"Predictions distribution: 0(Sell): {sum(predictions==0)}, 1(Hold): {sum(predictions==1)}, 2(Buy): {sum(predictions==2)}")
+
                 stock_allocation = 0.05*capital 
+
+                # Loop just for debugging
+                for idx, (_, row) in enumerate(date_data.iterrows()):
+                    stock = row['Stock']
+                    pred = predictions[idx]
+
+                    if pred == 1 and stock in open_positions:
+                        position_info = open_positions[stock]
+                        entry_price = row.get('Open', 0)
+                        date_buy = position_info["Date"]
+                        print(f"Held {stock}: Bought on {date_buy} at {entry_price:,.2f}.")
+                    
 
                 # 2 loops: one for sells and one for buys (for better debugging)
                 # Buying loop
@@ -52,12 +67,12 @@ class ExecutionLayer:
                     stock = row['Stock']
                     pred = predictions[idx]   
                     
-                    if pred == 1 and stock not in open_positions and stock_allocation >= 1 and capital > stock_allocation:
+                    if pred == 2 and stock not in open_positions and (stock_allocation >= 1 and capital > stock_allocation):
                         entry_price = row.get('Open', 0)
                         open_positions[stock] = {"Shares": stock_allocation / entry_price, "Price": entry_price, "Date": date_str}
                         capital -= stock_allocation
 
-                        print(f"Opened {stock}: Bought on {date_str} at {entry_price}. Current capital: {capital}")
+                        print(f"Opened {stock}: Bought on {date_str} at {entry_price:,.2f}. Current capital: {capital:,.2f}")
                     
                 # Selling loop
                 for idx, (_, row) in enumerate(date_data.iterrows()):
@@ -79,7 +94,7 @@ class ExecutionLayer:
                         capital += cashout
 
                         # Increase allocation after a sell
-                        print(f"Closed {stock}: Bought on {date_buy} at {price_buy}, sold on {date_str} at {exit_price}. Current capital: {capital}")
+                        print(f"Closed {stock}: Bought on {date_buy} at {price_buy:,.2f}, sold on {date_str} at {exit_price:,.2f}. Current capital: {capital:,.2f}")
 
 
         # Time ended - Close all open positions
@@ -98,6 +113,6 @@ class ExecutionLayer:
 
             cashout = n_shares * exit_price
             capital += cashout
-            print(f"Closed {stock} on closing day: Bought on {date_buy} at {price_buy}, sold on {last_date_str} at {exit_price}. Current capital: {capital}")
+            print(f"Closed {stock} on closing day: Bought on {date_buy} at {price_buy:,.2f}, sold on {last_date_str} at {exit_price:,.2f}. Current capital: {capital:,.2f}")
                     
         return capital

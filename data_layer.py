@@ -26,6 +26,10 @@ class DataLayer:
         for i, stock_file in enumerate(stock_files):                
             file_path = os.path.join(dataset_path, stock_file)
             
+            # Custom limit
+            #if i > 5:
+            #    break
+
             try:
                 # Extract stock symbol from filename (remove .us.txt)
                 stock_symbol = stock_file.replace('_prices.csv', '')
@@ -49,7 +53,7 @@ class DataLayer:
         # Sort by stock and date
         all_stocks_df = all_stocks_df.sort_values(['Stock', 'Date'])
         
-        all_stocks_df.to_csv("Data/training.csv", index=False, float_format='%.4f')
+        #all_stocks_df.to_csv("Data/training.csv", index=False, float_format='%.4f')
         return all_stocks_df
 
 
@@ -179,9 +183,15 @@ class DataLayer:
         
         df = DataLayer.generate_features(df)
 
-        # Create target: 1 if next day close > today's close, else 0
-        df['Target'] = (df['Close'].shift(-1) > df['Close']).astype(int)
+        # Multi class problem:
+        # .5% of treshold up and down for buy and sell, hold in the middle
+        threshold = 0.005
+        future_return = (df['Close'].shift(-1) - df['Close']) / df['Close']
         
+        df['Target'] = 1  # Default to hold
+        df.loc[future_return > threshold, 'Target'] = 2 # Buy
+        df.loc[future_return < -threshold, 'Target'] = 0  # Sell
+
         # Clean the data
         print("Cleaning data...")
         df = DataLayer.clean_data(df)
