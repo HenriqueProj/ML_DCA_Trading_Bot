@@ -17,7 +17,7 @@ def main():
     print("\nLoading and preparing data...")
     
     # If data is already loaded, put False
-    load_data = True
+    load_data = False
     
     if load_data:
         # When create_splits=True, it returns splits dictionary
@@ -45,9 +45,9 @@ def main():
         )
 
     # Predictions
-    #print("Executing!")
-    #X_with_metadata = splits['test']['X_with_metadata']
-    #ExecutionLayer.simulate_portfolio(X_with_metadata)  # Use test metadata, not full dataset
+    print("Executing!")
+    X_with_metadata = splits['test']['X_with_metadata']
+    ExecutionLayer.simulate_portfolio(X_with_metadata)  # Use test metadata, not full dataset
 
 if __name__ == "__main__":
 	main()

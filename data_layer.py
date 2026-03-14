@@ -64,45 +64,38 @@ class DataLayer:
             X_with_metadata = X_with_metadata.reset_index(drop=True)
             y = y.reset_index(drop=True)
 
+        # Combine metadata + target to align
         data = pd.concat([X_with_metadata, y], axis=1)
         
-        # Get unique stocks
-        stocks = data['Stock'].unique()
+        # Get global sorted dates
+        unique_dates = data['Date'].sort_values().unique()
+        split_idx = int(len(unique_dates) * (1 - test_size))
+        split_date = unique_dates[split_idx]
         
-        # Initialize split dataframes
-        train_data = pd.DataFrame()
-        test_data = pd.DataFrame()
+        # Split by date
+        train_data = data[data['Date'] <= split_date]
+        test_data = data[data['Date'] > split_date]
         
-        # For each stock, split chronologically
-        for stock in stocks:
-            stock_data = data[data['Stock'] == stock].sort_values('Date')
-            
-            # Calculate split indices
-            n = len(stock_data)
-            train_end = int(n * (1 - test_size))
-            
-            # Split the data
-            stock_train = stock_data.iloc[:train_end]
-            stock_test = stock_data.iloc[train_end:]
-            
-            # Append to respective dataframes
-            train_data = pd.concat([train_data, stock_train])
-            test_data = pd.concat([test_data, stock_test])
+        # Columns
+        feature_columns = X.columns.tolist()
+        metadata_columns = ['Stock', 'Date', 'Open', 'Close']
+        all_columns = metadata_columns + feature_columns
         
         # Separate features, metadata, and target for each split
         feature_columns = X.columns.tolist()
         metadata_columns = ['Stock', 'Date', 'Open', 'Close']
-        
+
+        all_columns = metadata_columns + feature_columns
         splits = {
             'train': {
                 'X': train_data[feature_columns].reset_index(drop=True),
                 'y': train_data['Target'].reset_index(drop=True).astype(int),
-                'X_with_metadata': train_data[metadata_columns].reset_index(drop=True)
+                'X_with_metadata': train_data[all_columns].reset_index(drop=True)
             },
             'test': {
                 'X': test_data[feature_columns].reset_index(drop=True),
                 'y': test_data['Target'].reset_index(drop=True).astype(int),
-                'X_with_metadata': test_data[metadata_columns].reset_index(drop=True)
+                'X_with_metadata': test_data[all_columns].reset_index(drop=True)
             }
         }
         
@@ -130,7 +123,8 @@ class DataLayer:
             # Save features
             split_data['X'].to_csv(
                 f"{base_path}X_{split_name}.csv", 
-                index=False
+                index=False,
+                float_format='%.4f'
             )
             
             # Save target
@@ -141,7 +135,8 @@ class DataLayer:
             # Save metadata
             split_data['X_with_metadata'].to_csv(
                 f"{base_path}X_with_metadata_{split_name}.csv", 
-                index=False
+                index=False,
+                float_format='%.4f'
             )
         
         print(f"\nSplits saved to {base_path}")
@@ -164,6 +159,9 @@ class DataLayer:
 
     # TODO: Rever consoante especificação (incluindo feature_columns)
     def generate_features_for_stock(df):
+        if len(df) < 60:
+            return df
+        
         df = df.copy()
         # ============= TREND INDICATORS =============
         # Simple Moving Averages
@@ -253,8 +251,15 @@ class DataLayer:
         return df
 
     def generate_features(df):
-        # ensure df is sorted by Stock,Date
-        return df.groupby('Stock', group_keys=False).apply(lambda g: DataLayer.generate_features_for_stock(g))
+        dfs = []
+
+        for stock, g in df.groupby('Stock'):
+            g = g.sort_values('Date')
+            g = DataLayer.generate_features_for_stock(g)
+            dfs.append(g)
+
+        return pd.concat(dfs, ignore_index=True)
+
 
     # TODO: Adaptar ao desejado
     def clean_data(df):
@@ -296,7 +301,7 @@ class DataLayer:
         # Multi class problem:
         # Use rolling percentiles to ensure balanced signals
         window = 20
-        future_returns = df.groupby('Stock')['Close'].pct_change().shift(1)
+        future_returns = df.groupby('Stock')['Close'].pct_change().shift(-1)
 
         # rolling quantiles per stock (use transform so result aligns with df)
         q80 = future_returns.groupby(df['Stock']).transform(lambda s: s.rolling(window, min_periods=1).quantile(0.8))

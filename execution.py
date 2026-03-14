@@ -9,15 +9,25 @@ from datetime import date, timedelta, datetime
 
 class ExecutionLayer:
     # TODO: Track changes in the s&p's constitution
-    #def simulate_portfolio(df_, start_date="2004-01-02", end_date="2025-04-09"):
+    #def simulate_portfolio(df_, start_date="2008-05-08", end_date="2025-04-09"):
         
-    def simulate_portfolio(df_, start_date="2004-01-02", end_date="2004-02-27"):
-        df = df_.copy()
+    def simulate_portfolio(df_, start_date=None, end_date=None):
+        df_filtered = df_.copy() 
+
+        if not(start_date == None or end_date == None):
+            # Filter to date range first
+            start_ts = pd.to_datetime(start_date)
+            end_ts   = pd.to_datetime(end_date)
+            df_filtered = df_[(df_['Date'] >= start_ts) & (df_['Date'] <= end_ts)].copy()
         
-        # Filter to date range first
-        start_ts = pd.to_datetime(start_date)
-        end_ts   = pd.to_datetime(end_date)
-        df_filtered = df[(df['Date'] >= start_ts) & (df['Date'] <= end_ts)].copy()
+        # Should NEVER happen
+        if df_filtered.empty:
+            print(f"No data found between {start_date} and {end_date}")
+            return
+
+
+        dates = splits['test']['X_with_metadata']['Date']
+        print(f"Simulation period: {dates.min().date()} to {dates.max().date()}")
 
         # # TODO: Get the full list of s&p constituents in the dataset
         # sp500_companies = DataLayer.load_sp500_companies()
@@ -33,7 +43,8 @@ class ExecutionLayer:
 
         # Sort dates for chronological processing
         unique_dates = sorted(df_filtered['Date'].unique())
-        
+        print(f"Simulation period: {unique_dates[0].date()} to {unique_dates[-1].date()}")
+
         for date in unique_dates:
             date_str = date if isinstance(date, str) else date.strftime("%Y-%m-%d")
             
