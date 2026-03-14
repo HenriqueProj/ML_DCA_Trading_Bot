@@ -67,14 +67,5 @@ def main():
     print("Executing!")
     ExecutionLayer.simulate_portfolio(X__with_metadata)
 
-    # Generate trade using DCA
-    # print("\n"Creating execution parameters")
-    # generate_trade()
-
-    # Execute trade
-    # print("\n"Simulating Trade")
-    # execute_trade()
-
-
 if __name__ == "__main__":
 	main()

@@ -11,7 +11,7 @@ class ExecutionLayer:
     # TODO: Track changes in the s&p's constitution
     #def simulate_portfolio(df_, start_date="2004-01-02", end_date="2025-04-09"):
         
-    def simulate_portfolio(df_, start_date="2004-01-02", end_date="2004-01-31"):
+    def simulate_portfolio(df_, start_date="2004-01-02", end_date="2004-02-30"):
         df = df_.copy()
         
         # Filter to date range first
@@ -24,8 +24,10 @@ class ExecutionLayer:
         ensemble = Ensemble()
         capital = 1000
         open_positions = {}
-        total_predictions = 0
-        
+        dca_positions = {}
+        max_concurrent_positions = 20
+        current_positions = 0
+
         # Sort dates for chronological processing
         unique_dates = sorted(df_filtered['Date'].unique())
         
@@ -46,35 +48,62 @@ class ExecutionLayer:
 
                 print(f"\nDate: {date_str}")
                 print(f"Predictions distribution: 0(Sell): {sum(predictions==0)}, 1(Hold): {sum(predictions==1)}, 2(Buy): {sum(predictions==2)}")
-
+                
                 stock_allocation = 0.05*capital 
+                dca_daily_allocation = stock_allocation / 5
 
-                # Loop just for debugging
-                for idx, (_, row) in enumerate(date_data.iterrows()):
-                    stock = row['Stock']
-                    pred = predictions[idx]
-
-                    if pred == 1 and stock in open_positions:
-                        position_info = open_positions[stock]
-                        entry_price = row.get('Open', 0)
-                        date_buy = position_info["Date"]
-                        print(f"Held {stock}: Bought on {date_buy} at {entry_price:,.2f}.")
-                    
+                # First, process pending DCA from previous days
+                for stock, dca_info in list(dca_positions.items()):
+                    if dca_info["pending_days"] > 0:
+                        # Find the stock data for today
+                        stock_data = date_data[date_data['Stock'] == stock]
+                        if not stock_data.empty:
+                            entry_price = stock_data.iloc[0].get('Open', 0)
+                            
+                            # Calculate shares to buy today
+                            daily_investment = dca_info["daily_investment"]
+                            shares_to_buy = daily_investment / entry_price
+                            
+                            # Update DCA position
+                            dca_info["filled_shares"] += shares_to_buy
+                            dca_info["pending_days"] -= 1
+                            dca_info["entry_prices"].append(entry_price)
+                            
+                            #capital -= daily_investment -> NO DEDUCTION! Full deduction for all DCA shares was made on the first day
+                            
+                            # If all DCA days are filled, move to regular open_positions
+                            if dca_info["pending_days"] == 0:
+                                # Calculate average entry price
+                                avg_price = sum(dca_info["entry_prices"]) / len(dca_info["entry_prices"])
+                                open_positions[stock] = {
+                                    "Shares": dca_info["filled_shares"],
+                                    "Price": avg_price,
+                                    "Date": dca_info["entry_prices"][0],  # First buy date
+                                }
+                                del dca_positions[stock]
+                                print(f"DCA position for {stock} fully filled.")
 
                 # 2 loops: one for sells and one for buys (for better debugging)
-                # Buying loop
+                # Buying loop (first, because buy is at Open)
                 for idx, (_, row) in enumerate(date_data.iterrows()):
                     stock = row['Stock']
                     pred = predictions[idx]   
                     
-                    if pred == 2 and stock not in open_positions and (stock_allocation >= 1 and capital > stock_allocation):
+                    if pred == 2 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < max_concurrent_positions):
                         entry_price = row.get('Open', 0)
-                        open_positions[stock] = {"Shares": stock_allocation / entry_price, "Price": entry_price, "Date": date_str}
-                        capital -= stock_allocation
 
-                        print(f"Opened {stock}: Bought on {date_str} at {entry_price:,.2f}. Current capital: {capital:,.2f}")
+                        dca_positions[stock] = {
+                            "filled_shares": dca_daily_allocation / entry_price,
+                            "pending_days":  4,
+                            "daily_investment": dca_daily_allocation,
+                            "entry_prices": [entry_price]  # Add this to track prices for average
+                        }
+                        capital -= stock_allocation # Counts all money as gone in the first day: Avoids investing future DCA money on other buys
+                        current_positions += 1
+
+                        print(f"Started DCA for {stock}: Bought 1/5 on {date_str} at {entry_price:,.2f}. Buying 5 {dca_daily_allocation}$ tranches.")
                     
-                # Selling loop
+                # Selling loop (Second - sell at Close)
                 for idx, (_, row) in enumerate(date_data.iterrows()):
                     stock = row['Stock']
                     pred = predictions[idx]
@@ -92,9 +121,21 @@ class ExecutionLayer:
 
                         cashout = n_shares * exit_price
                         capital += cashout
+                        current_positions -= 1
 
                         # Increase allocation after a sell
                         print(f"Closed {stock}: Bought on {date_buy} at {price_buy:,.2f}, sold on {date_str} at {exit_price:,.2f}. Current capital: {capital:,.2f}")
+
+                # Just for debugging
+                held_stocks = 0
+                for idx, (_, row) in enumerate(date_data.iterrows()):
+                    stock = row['Stock']
+                    pred = predictions[idx]
+
+                    if pred >= 1 and stock in open_positions:
+                        held_stocks += 1
+                held_stocks += len(dca_positions)
+                print(f"Held {held_stocks} stocks (DCA pending + fully bought positions).")
 
 
         # Time ended - Close all open positions
@@ -102,17 +143,38 @@ class ExecutionLayer:
         last_date_str = last_date if isinstance(last_date, str) else last_date.strftime("%Y-%m-%d")
         last_date_data = df_filtered[df_filtered['Date'] == last_date]
         
+        
+        # Time ended - Close all DCA positions
+        for stock in list(dca_positions.keys()):
+            dca_info = dca_positions[stock]
+            try:
+                if dca_info["filled_shares"] > 0:
+                    stock_data = last_date_data[last_date_data['Stock'] == stock]
+                    if not stock_data.empty:
+                        exit_price = stock_data.iloc[0].get('Close', 0)
+                        n_shares = dca_info["filled_shares"]
+                        
+                        cashout = n_shares * exit_price
+                        capital += cashout
+                        print(f"Closed DCA {stock} on closing day: Sold at {exit_price:,.2f}. Current capital: {capital:,.2f}")
+            except Exception as e:
+                print(f"Error on DCA stock {stock}: {e}")
+
+        # Close all full positions
         for stock in open_positions.keys():
             position_info = open_positions[stock]
 
-            n_shares = position_info["Shares"]
-            exit_price = last_date_data[last_date_data['Stock'] == stock].iloc[0].get('Close')
+            try:
+                n_shares = position_info["Shares"]
+                exit_price = last_date_data[last_date_data['Stock'] == stock].iloc[0].get('Close')
 
-            date_buy = position_info["Date"]
-            price_buy = position_info["Price"]
+                date_buy = position_info["Date"]
+                price_buy = position_info["Price"]
 
-            cashout = n_shares * exit_price
-            capital += cashout
-            print(f"Closed {stock} on closing day: Bought on {date_buy} at {price_buy:,.2f}, sold on {last_date_str} at {exit_price:,.2f}. Current capital: {capital:,.2f}")
-                    
+                cashout = n_shares * exit_price
+                capital += cashout
+                print(f"Closed {stock} on closing day: Bought on {date_buy} at {price_buy:,.2f}, sold on {last_date_str} at {exit_price:,.2f}. Current capital: {capital:,.2f}")
+            except:
+                print(f"Error on stock {stock}: data not present on closing day!")
+
         return capital

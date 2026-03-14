@@ -26,7 +26,7 @@ class DataLayer:
         for i, stock_file in enumerate(stock_files):                
             file_path = os.path.join(dataset_path, stock_file)
             
-            # Custom limit
+            #Custom limit
             #if i > 5:
             #    break
 
@@ -184,13 +184,14 @@ class DataLayer:
         df = DataLayer.generate_features(df)
 
         # Multi class problem:
-        # .5% of treshold up and down for buy and sell, hold in the middle
-        threshold = 0.005
-        future_return = (df['Close'].shift(-1) - df['Close']) / df['Close']
-        
-        df['Target'] = 1  # Default to hold
-        df.loc[future_return > threshold, 'Target'] = 2 # Buy
-        df.loc[future_return < -threshold, 'Target'] = 0  # Sell
+        # Use rolling percentiles to ensure balanced signals
+        window = 20
+        future_returns = df['Close'].pct_change().shift(-1)
+
+        df['Target'] = 1
+        # Top 20% returns = Buy, Bottom 20% = Sell, Middle = Hold
+        df.loc[future_returns > future_returns.rolling(window).quantile(0.8), 'Target'] = 2
+        df.loc[future_returns < future_returns.rolling(window).quantile(0.2), 'Target'] = 0
 
         # Clean the data
         print("Cleaning data...")
