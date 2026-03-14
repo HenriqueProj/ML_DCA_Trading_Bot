@@ -17,55 +17,37 @@ def main():
     print("\nLoading and preparing data...")
     
     # If data is already loaded, put False
-    load_data = False
+    load_data = True
     
     if load_data:
-        X, y, X__with_metadata = DataLayer.load_and_prepare_data()
+        # When create_splits=True, it returns splits dictionary
+        result = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True)
+        if isinstance(result, dict) and 'train' in result and 'test' in result:
+            splits = result
+        else:
+            print("Error in saved data format!")
+            return
     else:
-        X, y, X__with_metadata = DataLayer.load_data_csvs()
-
-    """
-    # Split using indices
-    indices = np.arange(len(X))
-    train_idx, test_idx = train_test_split(
-        indices,
-        test_size=0.2,
-        random_state=42,
-        stratify=y
-    )
-
-    # Get the splits
-    X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
-    y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
-    metadata_train, metadata_test = metadata.iloc[train_idx], metadata.iloc[test_idx]
-
-    print(f"Training samples: {len(X_train)}")
-    print(f"Testing samples: {len(X_test)}")
-
-    # Save test data with metadata
-    X_test_with_metadata = pd.concat([metadata_test.reset_index(drop=True), 
-                                    X_test.reset_index(drop=True)], axis=1)
-    X_train.to_csv("Data/X_train.csv", float_format='%.4f', index=False)
-    
-    X_test_with_metadata = X_test_with_metadata.sort_values('Date')
-    X_test_with_metadata.to_csv("Data/X_test.csv", float_format='%.4f', index=False)
-    """
+        splits = DataLayer.load_splits_from_csv()
 
     # CHANGE IF MODEL IS NOT PRETRAINED
     pretrained = True 
 
     if not pretrained:
         # Trains and serializes model
-        # TODO: CHANGE TO TRAIN TEST SPLIT
-        Ensemble(X,y)
-    else:
-        # Loads the model
-        Ensemble()
+        print("\n=== Training Model ===")
+        print(f"Training on {len(splits['train']['X'])} samples")
+        print(f"Testing on {len(splits['test']['X'])} samples")
+
+        Ensemble(
+            X=splits['train']['X'],
+            y=splits['train']['y'],
+        )
 
     # Predictions
-    #ensemble.predict(X_test,y_test)
-    print("Executing!")
-    ExecutionLayer.simulate_portfolio(X__with_metadata)
+    #print("Executing!")
+    #X_with_metadata = splits['test']['X_with_metadata']
+    #ExecutionLayer.simulate_portfolio(X_with_metadata)  # Use test metadata, not full dataset
 
 if __name__ == "__main__":
 	main()

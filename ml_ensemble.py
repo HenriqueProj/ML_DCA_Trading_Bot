@@ -57,17 +57,14 @@ class Ensemble():
     def load_model(self, file='ensemble.joblib'):
         return joblib.load(file)
 
-    
-    def predict(self, X,y):
-        # TODO: Ver parametros
-        print(f"\n============== RESULTS ====================")
-
-        y_pred = self.ensemble.predict(X)
-
-        accuracy = accuracy_score(y, y_pred)
-        print(f"Ensemble accuracy: {accuracy:.4f}\n")
 
     def predict(self, X):
         y_pred = self.ensemble.predict(X)
 
         return y_pred
+
+    # Add evaluate method for test set
+    def evaluate(self, X_test, y_test):
+        y_pred = self.predict(X_test)
+        accuracy = accuracy_score(y_test, y_pred)
+        return accuracy

@@ -11,11 +11,14 @@ class ExecutionLayer:
     # TODO: Track changes in the s&p's constitution
     #def simulate_portfolio(df_, start_date="2004-01-02", end_date="2025-04-09"):
         
-    def simulate_portfolio(df_, start_date="2004-01-02", end_date="2004-02-30"):
+    def simulate_portfolio(df_, start_date="2004-01-02", end_date="2004-02-27"):
         df = df_.copy()
         
         # Filter to date range first
-        df_filtered = df[(df['Date'] >= start_date) & (df['Date'] <= end_date)].copy()
+        start_ts = pd.to_datetime(start_date)
+        end_ts   = pd.to_datetime(end_date)
+        df_filtered = df[(df['Date'] >= start_ts) & (df['Date'] <= end_ts)].copy()
+
         # # TODO: Get the full list of s&p constituents in the dataset
         # sp500_companies = DataLayer.load_sp500_companies()
         # sorted_companies = sorted(sp500_companies.keys())
@@ -78,7 +81,7 @@ class ExecutionLayer:
                                 open_positions[stock] = {
                                     "Shares": dca_info["filled_shares"],
                                     "Price": avg_price,
-                                    "Date": dca_info["entry_prices"][0],  # First buy date
+                                    "Date": dca_info["first_buy"],  # First buy date
                                 }
                                 del dca_positions[stock]
                                 print(f"DCA position for {stock} fully filled.")
@@ -96,7 +99,8 @@ class ExecutionLayer:
                             "filled_shares": dca_daily_allocation / entry_price,
                             "pending_days":  4,
                             "daily_investment": dca_daily_allocation,
-                            "entry_prices": [entry_price]  # Add this to track prices for average
+                            "entry_prices": [entry_price],  # Add this to track prices for average
+                            "first_buy": date_str
                         }
                         capital -= stock_allocation # Counts all money as gone in the first day: Avoids investing future DCA money on other buys
                         current_positions += 1
@@ -135,7 +139,7 @@ class ExecutionLayer:
                     if pred >= 1 and stock in open_positions:
                         held_stocks += 1
                 held_stocks += len(dca_positions)
-                print(f"Held {held_stocks} stocks (DCA pending + fully bought positions).")
+                print(f"Held {held_stocks} stocks (pending DCA + fully bought).")
 
 
         # Time ended - Close all open positions

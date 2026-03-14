@@ -57,8 +57,114 @@ class DataLayer:
         return all_stocks_df
 
 
+    # TRAIN TEST SPLIT FUNCTIONS
+    def split_data(X, y, X_with_metadata, test_size=0.2, random_state=42):        
+        # Combine all data to ensure alignment
+        if not X_with_metadata.index.equals(y.index):
+            X_with_metadata = X_with_metadata.reset_index(drop=True)
+            y = y.reset_index(drop=True)
+
+        data = pd.concat([X_with_metadata, y], axis=1)
+        
+        # Get unique stocks
+        stocks = data['Stock'].unique()
+        
+        # Initialize split dataframes
+        train_data = pd.DataFrame()
+        test_data = pd.DataFrame()
+        
+        # For each stock, split chronologically
+        for stock in stocks:
+            stock_data = data[data['Stock'] == stock].sort_values('Date')
+            
+            # Calculate split indices
+            n = len(stock_data)
+            train_end = int(n * (1 - test_size))
+            
+            # Split the data
+            stock_train = stock_data.iloc[:train_end]
+            stock_test = stock_data.iloc[train_end:]
+            
+            # Append to respective dataframes
+            train_data = pd.concat([train_data, stock_train])
+            test_data = pd.concat([test_data, stock_test])
+        
+        # Separate features, metadata, and target for each split
+        feature_columns = X.columns.tolist()
+        metadata_columns = ['Stock', 'Date', 'Open', 'Close']
+        
+        splits = {
+            'train': {
+                'X': train_data[feature_columns].reset_index(drop=True),
+                'y': train_data['Target'].reset_index(drop=True).astype(int),
+                'X_with_metadata': train_data[metadata_columns].reset_index(drop=True)
+            },
+            'test': {
+                'X': test_data[feature_columns].reset_index(drop=True),
+                'y': test_data['Target'].reset_index(drop=True).astype(int),
+                'X_with_metadata': test_data[metadata_columns].reset_index(drop=True)
+            }
+        }
+        
+        # Print split information
+        print("\n=== Data Split Information ===")
+        print(f"Train size: {len(splits['train']['X'])} samples ({len(splits['train']['X'])/len(data)*100:.1f}%)")
+        print(f"Test size: {len(splits['test']['X'])} samples ({len(splits['test']['X'])/len(data)*100:.1f}%)")
+        
+        # Show class distribution in each split
+        print("\nClass distribution:")
+        for split_name in ['train', 'test']:
+            print(f"{split_name.capitalize()}:")
+            print(splits[split_name]['y'].value_counts(normalize=True).sort_index())
+        
+        return splits
+
+
+    def save_splits_to_csv(splits, base_path="Data/LoadedData/"):
+        """Save train/test splits to CSV files"""
+        
+        # Create directory if it doesn't exist
+        os.makedirs(base_path, exist_ok=True)
+        
+        for split_name, split_data in splits.items():
+            # Save features
+            split_data['X'].to_csv(
+                f"{base_path}X_{split_name}.csv", 
+                index=False
+            )
+            
+            # Save target
+            pd.DataFrame({'Target': split_data['y'].astype(int)}).to_csv(
+                os.path.join(base_path, f"y_{split_name}.csv"), index=False
+            )
+            
+            # Save metadata
+            split_data['X_with_metadata'].to_csv(
+                f"{base_path}X_with_metadata_{split_name}.csv", 
+                index=False
+            )
+        
+        print(f"\nSplits saved to {base_path}")
+
+
+    def load_splits_from_csv(base_path="Data/LoadedData/"):
+        """Load train/test splits from CSV files"""
+        
+        splits = {}
+        for split_name in ['train', 'test']:
+            splits[split_name] = {
+                'X': pd.read_csv(f"{base_path}X_{split_name}.csv"),
+                'y': pd.read_csv(f"{base_path}y_{split_name}.csv")['Target'].astype(int).reset_index(drop=True),
+                'X_with_metadata': pd.read_csv(f"{base_path}X_with_metadata_{split_name}.csv", parse_dates=['Date'])
+            }
+        
+        print(f"\nLoaded splits from {base_path}")
+        return splits
+
+
     # TODO: Rever consoante especificação (incluindo feature_columns)
-    def generate_features(df):
+    def generate_features_for_stock(df):
+        df = df.copy()
         # ============= TREND INDICATORS =============
         # Simple Moving Averages
         df['SMA_10'] = ta.sma(df['Close'], length=10)
@@ -146,6 +252,10 @@ class DataLayer:
         
         return df
 
+    def generate_features(df):
+        # ensure df is sorted by Stock,Date
+        return df.groupby('Stock', group_keys=False).apply(lambda g: DataLayer.generate_features_for_stock(g))
+
     # TODO: Adaptar ao desejado
     def clean_data(df):
         """Clean the dataframe by handling infinite values and outliers"""
@@ -173,7 +283,7 @@ class DataLayer:
         return df
 
     # TODO: Adaptar ao desejado
-    def load_and_prepare_data():
+    def load_and_prepare_data(create_splits=True, save_splits=True):
         """
         Load and prepare the stock data for binary classification
         We'll predict if stock price goes up or down next day
@@ -186,12 +296,16 @@ class DataLayer:
         # Multi class problem:
         # Use rolling percentiles to ensure balanced signals
         window = 20
-        future_returns = df['Close'].pct_change().shift(-1)
+        future_returns = df.groupby('Stock')['Close'].pct_change().shift(1)
+
+        # rolling quantiles per stock (use transform so result aligns with df)
+        q80 = future_returns.groupby(df['Stock']).transform(lambda s: s.rolling(window, min_periods=1).quantile(0.8))
+        q20 = future_returns.groupby(df['Stock']).transform(lambda s: s.rolling(window, min_periods=1).quantile(0.2))
 
         df['Target'] = 1
-        # Top 20% returns = Buy, Bottom 20% = Sell, Middle = Hold
-        df.loc[future_returns > future_returns.rolling(window).quantile(0.8), 'Target'] = 2
-        df.loc[future_returns < future_returns.rolling(window).quantile(0.2), 'Target'] = 0
+        df.loc[future_returns > q80, 'Target'] = 2
+        df.loc[future_returns < q20, 'Target'] = 0
+
 
         # Clean the data
         print("Cleaning data...")
@@ -249,28 +363,34 @@ class DataLayer:
         print(f"Number of features: {len(feature_columns)}")
         print(f"Class distribution:\n{y.value_counts(normalize=True)}")
 
-        # TODO: Scale the features
+        # TODO: Scale the features (SVM does that already - needed?)
         #scaler = StandardScaler()
         #X_scaled = pd.DataFrame(scaler.fit_transform(X), columns=X.columns, index=X.index)
         #return X_scaled, y, scaler
-        X__with_metadata = pd.concat([metadata, X], axis=1)
+        X_with_metadata = pd.concat([metadata, X], axis=1)
         
-        DataLayer.save_data_to_csv(X, y, X__with_metadata)
+        DataLayer.save_data_to_csv(X, y, X_with_metadata)
 
+        # Create and save splits if requested
+        if create_splits:
+            splits = DataLayer.split_data(X, y, X_with_metadata)
+            if save_splits:
+                DataLayer.save_splits_to_csv(splits)
+            return splits
     
-        return X, y, X__with_metadata
+        return X, y, X_with_metadata
     
-    def save_data_to_csv(X,y,X__with_metadata):
+    def save_data_to_csv(X,y,X_with_metadata):
         X.to_csv("Data/LoadedData/X.csv", float_format='%.4f', index=False)
-        y.to_csv("Data/LoadedData/y.csv", float_format='%.4f', index=False)     
-        X__with_metadata.to_csv("Data/LoadedData/X_with_metadata.csv", float_format='%.4f', index=False)
+        pd.DataFrame({'Target': y.astype(int)}).to_csv("Data/LoadedData/y.csv", index=False)  
+        X_with_metadata.to_csv("Data/LoadedData/X_with_metadata.csv", float_format='%.4f', index=False)
 
     def load_data_csvs():
         X = pd.read_csv("Data/LoadedData/X.csv")
-        y = pd.read_csv("Data/LoadedData/y.csv")
-        X__with_metadata = pd.read_csv("Data/LoadedData/X_with_metadata.csv")
+        y = pd.read_csv("Data/LoadedData/y.csv")['Target'].astype(int)  
+        X_with_metadata = pd.read_csv("Data/LoadedData/X_with_metadata.csv", parse_dates=['Date'])
 
-        return X, y, X__with_metadata
+        return X, y, X_with_metadata
 
     """
     def load_sp500_companies():
