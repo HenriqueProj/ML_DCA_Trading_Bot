@@ -9,6 +9,7 @@ import numpy as np
 from sklearn.preprocessing import StandardScaler
 
 class DataLayer:
+    TEST_SIZE = 0.2
 
     def load_dataset(dataset_path):
         """
@@ -58,7 +59,8 @@ class DataLayer:
 
 
     # TRAIN TEST SPLIT FUNCTIONS
-    def split_data(X, y, X_with_metadata, test_size=0.2, random_state=42):        
+
+    def split_data(X, y, X_with_metadata, test_size=TEST_SIZE, random_state=42):        
         # Combine all data to ensure alignment
         if not X_with_metadata.index.equals(y.index):
             X_with_metadata = X_with_metadata.reset_index(drop=True)
@@ -156,6 +158,21 @@ class DataLayer:
         print(f"\nLoaded splits from {base_path}")
         return splits
 
+
+    def top_volatility_stocks(df):
+        unique_dates = df['Date'].sort_values().unique()
+        split_idx = int(len(unique_dates) * (1 - DataLayer.TEST_SIZE))
+        split_date = unique_dates[split_idx]
+        # Convert to pandas Timestamp to access .date()
+        print(f"Split date for volatility selection: {pd.Timestamp(split_date).date()}", flush=True)
+
+        # TODO: Adapt to track sp500 companies
+
+        # 4. Select top 25% volatile stocks using data up to split_date
+        selected_stocks = DataLayer.select_top_volatility_stocks(df, split_date, top_frac=0.25)
+        df = df[df['Stock'].isin(selected_stocks)]
+
+        return df
 
     # TODO: Rever consoante especificação (incluindo feature_columns)
     def generate_features_for_stock(df):
@@ -296,6 +313,7 @@ class DataLayer:
         
         df = DataLayer.load_dataset("Data/Prices")
         
+        df = DataLayer.top_volatility_stocks(df)
         df = DataLayer.generate_features(df)
 
         # Multi class problem:
@@ -409,3 +427,24 @@ class DataLayer:
         df['tickers'] = df['tickers'].apply(lambda x: set(str(x).replace('[','').replace(']','').replace("'",'').replace('"','').replace(' ','').split(',')))
         return df['tickers'].to_dict()
     """
+
+    def select_top_volatility_stocks(df, split_date, top_frac=0.25):
+        """
+        Select stocks with highest volatility (std of daily returns) 
+        using data up to split_date.
+        Returns a list of selected stock symbols.
+        """
+        # Compute daily returns for each stock
+        df_before_split = df[df['Date'] <= split_date].copy()
+        # Group by stock and calculate std of returns
+        volatility = (
+            df_before_split.groupby('Stock')['Close']
+            .apply(lambda x: x.pct_change().std())
+            .dropna()
+            .sort_values(ascending=False)
+        )
+        # Select top fraction
+        n_select = max(1, int(len(volatility) * top_frac))
+        selected = volatility.head(n_select).index.tolist()
+        print(f"Selected {len(selected)} stocks (top {top_frac*100:.0f}% by volatility)")
+        return selected

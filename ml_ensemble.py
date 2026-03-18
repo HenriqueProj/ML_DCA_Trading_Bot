@@ -6,6 +6,7 @@ from sklearn.metrics import accuracy_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+import numpy as np
 import joblib
 
 class Ensemble():
@@ -26,15 +27,29 @@ class Ensemble():
                 probability=True,
                 random_state=42,
                 verbose=2,
-                decision_function_shape='ovr'
+                decision_function_shape='ovr',
+                
+                # PERFORMANCE
+                cache_size=1000,       # default is 200MB
+                max_iter=2000,         # stop earlier
             )
         )
         xgb_model = xgb.XGBClassifier(
             objective='multi:softprob', 
             eval_metric='mlogloss', 
             random_state=42,
-            verbosity=2,   
-            num_class=3
+            verbosity=3,   
+            num_class=3,
+            
+            # PERFORMANCE
+            tree_method='hist',
+            device="cuda",
+            max_depth=6,          # shallower trees
+            n_estimators=200,     # limit number of trees
+            learning_rate=0.1,
+
+            subsample=0.8,        # faster + regularization
+            colsample_bytree=0.8,
         )   
         rf_model = RandomForestClassifier(
             max_depth=5,      # <---- Ver tambem para os outros
@@ -44,8 +59,10 @@ class Ensemble():
         )
 
         ensemble = VotingClassifier(
-            estimators=[('rf', rf_model), ('xgb', xgb_model), ('svm', svm_model)],
-            voting='soft'  
+            estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
+            voting='soft',  
+            # PERFORMANCE
+            n_jobs=-1
         )
         
         # Train, then store model
@@ -59,9 +76,19 @@ class Ensemble():
 
 
     def predict(self, X):
-        y_pred = self.ensemble.predict(X)
+        return self.ensemble.predict(X)
 
-        return y_pred
+    def predict_proba(self, X):
+        """Return class probabilities for each sample."""
+        return self.ensemble.predict_proba(X)
+    
+    def predict_with_confidence(self, X):
+        """Return predicted class and its probability (confidence)."""
+        proba = self.predict_proba(X)
+        pred = self.predict(X)
+        # Confidence is the probability of the predicted class
+        confidence = np.max(proba, axis=1)
+        return pred, confidence
 
     # Add evaluate method for test set
     def evaluate(self, X_test, y_test):

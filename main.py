@@ -31,7 +31,7 @@ def main():
         splits = DataLayer.load_splits_from_csv()
 
     # CHANGE IF MODEL IS NOT PRETRAINED
-    pretrained = True 
+    pretrained = False 
 
     if not pretrained:
         # Trains and serializes model

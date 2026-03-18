@@ -26,8 +26,7 @@ class ExecutionLayer:
             return
 
 
-        dates = splits['test']['X_with_metadata']['Date']
-        print(f"Simulation period: {dates.min().date()} to {dates.max().date()}")
+        print(f"Simulation period: {df_filtered["Date"].min().date()} to {df_filtered["Date"].max().date()}")
 
         # # TODO: Get the full list of s&p constituents in the dataset
         # sp500_companies = DataLayer.load_sp500_companies()
@@ -58,8 +57,8 @@ class ExecutionLayer:
             
             if len(X_pred) > 0:
                 # Predict for all stocks on this date at once
-                predictions = ensemble.predict(X_pred)
-
+                predictions, confidences = ensemble.predict_with_confidence(X_pred)
+            
                 print(f"\nDate: {date_str}")
                 print(f"Predictions distribution: 0(Sell): {sum(predictions==0)}, 1(Hold): {sum(predictions==1)}, 2(Buy): {sum(predictions==2)}")
                 
