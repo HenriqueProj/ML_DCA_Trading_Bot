@@ -30,8 +30,9 @@ class Ensemble():
                 decision_function_shape='ovr',
                 
                 # PERFORMANCE
+                #shrinking=False         # Sugerido pelo output do modelo
                 cache_size=1000,       # default is 200MB
-                max_iter=2000,         # stop earlier
+                max_iter=5000          # stop earlier
             )
         )
         xgb_model = xgb.XGBClassifier(
@@ -44,15 +45,15 @@ class Ensemble():
             # PERFORMANCE
             tree_method='hist',
             device="cuda",
-            max_depth=6,          # shallower trees
-            n_estimators=200,     # limit number of trees
-            learning_rate=0.1,
+            #max_depth=6,          # shallower trees
+            #n_estimators=200,     # limit number of trees
+            #learning_rate=0.1,
 
-            subsample=0.8,        # faster + regularization
-            colsample_bytree=0.8,
+            #subsample=0.8,        # faster + regularization
+            #colsample_bytree=0.8,
         )   
         rf_model = RandomForestClassifier(
-            max_depth=5,      # <---- Ver tambem para os outros
+            max_depth=8,      # <---- Ver tambem para os outros
             random_state=42,
             verbose=2,
             #n_classes=3
@@ -62,7 +63,7 @@ class Ensemble():
             estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
             voting='soft',  
             # PERFORMANCE
-            n_jobs=-1
+            #n_jobs=-1
         )
         
         # Train, then store model

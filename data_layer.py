@@ -322,12 +322,12 @@ class DataLayer:
         future_returns = df.groupby('Stock')['Close'].pct_change().shift(-1)
 
         # rolling quantiles per stock (use transform so result aligns with df)
-        q80 = future_returns.groupby(df['Stock']).transform(lambda s: s.rolling(window, min_periods=1).quantile(0.8))
-        q20 = future_returns.groupby(df['Stock']).transform(lambda s: s.rolling(window, min_periods=1).quantile(0.2))
+        q70 = future_returns.groupby(df['Stock']).transform(lambda s: s.rolling(window, min_periods=1).quantile(0.7))
+        q30 = future_returns.groupby(df['Stock']).transform(lambda s: s.rolling(window, min_periods=1).quantile(0.3))
 
         df['Target'] = 1
-        df.loc[future_returns > q80, 'Target'] = 2
-        df.loc[future_returns < q20, 'Target'] = 0
+        df.loc[future_returns > q70, 'Target'] = 2
+        df.loc[future_returns < q30, 'Target'] = 0
 
 
         # Clean the data

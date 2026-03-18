@@ -17,7 +17,7 @@ def main():
     print("\nLoading and preparing data...")
     
     # If data is already loaded, put False
-    load_data = False
+    load_data = True
     
     if load_data:
         # When create_splits=True, it returns splits dictionary
@@ -31,7 +31,7 @@ def main():
         splits = DataLayer.load_splits_from_csv()
 
     # CHANGE IF MODEL IS NOT PRETRAINED
-    pretrained = False 
+    pretrained = True 
 
     if not pretrained:
         # Trains and serializes model
