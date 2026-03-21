@@ -290,9 +290,12 @@ class DataLayer:
         df = df.dropna()
         print(f"Dropped {initial_len - len(df)} rows with NaN/infinite values")
         
+        # Columns to never clip — these are prices/metadata, not features
+        exclude_from_clipping = {'Target', 'Open', 'High', 'Low', 'Close', 'Volume'}
+
         # Remove outliers using IQR method for each column
         for column in df.select_dtypes(include=[np.number]).columns:
-            if column != 'Target':  # Don't clean the target variable
+            if column not in exclude_from_clipping:
                 Q1 = df[column].quantile(0.25)
                 Q3 = df[column].quantile(0.75)
                 IQR = Q3 - Q1
@@ -313,6 +316,21 @@ class DataLayer:
         
         df = DataLayer.load_dataset("Data/Prices")
         
+
+        # Filter to S&P 500 constituents per date
+        print("Filtering to S&P 500 constituents per date...")
+        print(f"Rows before S&P filter: {len(df)}")
+        sp500 = DataLayer.track_sp500_companies()
+        filtered_parts = []
+
+        for date, group in df.groupby('Date'):
+            members = DataLayer.get_sp500_members_on_date(sp500, date)
+            filtered_parts.append(group[group['Stock'].isin(members)])
+
+        df = pd.concat(filtered_parts, ignore_index=True)
+        print(f"Rows after S&P filter: {len(df)}")
+
+
         df = DataLayer.top_volatility_stocks(df)
         df = DataLayer.generate_features(df)
 
@@ -415,18 +433,6 @@ class DataLayer:
 
         return X, y, X_with_metadata
 
-    """
-    def load_sp500_companies():
-        sp_file_path="Data/ML_DCA_Trading_Bot/Data/S&P500_Historical_Components_&_Changes(03-10-2025).csv"
-
-        df = pd.read_csv(sp_file_path)
-        df['date'] = pd.to_datetime(df['date'])
-        df = df.set_index('date')
-
-        # String of tickers -> set
-        df['tickers'] = df['tickers'].apply(lambda x: set(str(x).replace('[','').replace(']','').replace("'",'').replace('"','').replace(' ','').split(',')))
-        return df['tickers'].to_dict()
-    """
 
     def select_top_volatility_stocks(df, split_date, top_frac=0.25):
         """
@@ -448,3 +454,32 @@ class DataLayer:
         selected = volatility.head(n_select).index.tolist()
         print(f"Selected {len(selected)} stocks (top {top_frac*100:.0f}% by volatility)")
         return selected
+    
+    """ Functions to track the S&P constituents on a given date """
+
+    def track_sp500_companies(path="Data/S&P500_Historical_Components_&_Changes(03-10-2025).csv"):
+        """
+        Loads a CSV with columns: date, tickers (string of S&P 500 members on that date)
+        Returns a dict: {pd.Timestamp -> set of tickers}
+        """
+        df = pd.read_csv(path, parse_dates=['date'])
+        constituents = {}
+        for _, row in df.iterrows():
+            tickers = set(t.strip() for t in row['tickers'].split(','))
+            constituents[row['date']] = tickers
+        return constituents
+
+    def get_sp500_members_on_date(constituents, date):
+        """
+        Returns the set of S&P 500 tickers for the closest available date <= given date.
+        constituents: dict returned by track_sp500_companies()
+        """
+        date = pd.Timestamp(date)
+        sorted_dates = sorted(constituents.keys())
+        
+        # Find the latest available date that is <= requested date
+        idx = bisect.bisect_right(sorted_dates, date) - 1
+        if idx < 0:
+            return set()  # Date is before any known data
+        
+        return constituents[sorted_dates[idx]]

@@ -1,11 +1,12 @@
+import math
 import pandas as pd
 
-from data_layer import DataLayer
 from ml_ensemble import Ensemble
 
 
-from datetime import date, timedelta, datetime
-
+def floor2(x):
+    """Floor a value to 2 decimal places. Avoids investing fractions of cents """
+    return math.floor(x * 100) / 100
 
 class ExecutionLayer:
     # TODO: Track changes in the s&p's constitution
@@ -24,13 +25,6 @@ class ExecutionLayer:
         if df_filtered.empty:
             print(f"No data found between {start_date} and {end_date}")
             return
-
-
-        print(f"Simulation period: {df_filtered["Date"].min().date()} to {df_filtered["Date"].max().date()}")
-
-        # # TODO: Get the full list of s&p constituents in the dataset
-        # sp500_companies = DataLayer.load_sp500_companies()
-        # sorted_companies = sorted(sp500_companies.keys())
             
         # Group by date - this automatically handles only dates with data
         ensemble = Ensemble()
@@ -62,8 +56,8 @@ class ExecutionLayer:
                 print(f"\nDate: {date_str}")
                 print(f"Predictions distribution: 0(Sell): {sum(predictions==0)}, 1(Hold): {sum(predictions==1)}, 2(Buy): {sum(predictions==2)}")
                 
-                stock_allocation = 0.05*capital 
-                dca_daily_allocation = stock_allocation / 5
+                stock_allocation = floor2(0.05 * capital)
+                dca_daily_allocation = floor2(stock_allocation / 5)
 
                 # First, process pending DCA from previous days
                 for stock, dca_info in list(dca_positions.items()):
@@ -87,7 +81,7 @@ class ExecutionLayer:
                             # If all DCA days are filled, move to regular open_positions
                             if dca_info["pending_days"] == 0:
                                 # Calculate average entry price
-                                avg_price = sum(dca_info["entry_prices"]) / len(dca_info["entry_prices"])
+                                avg_price = floor2(sum(dca_info["entry_prices"]) / len(dca_info["entry_prices"]))
                                 open_positions[stock] = {
                                     "Shares": dca_info["filled_shares"],
                                     "Price": avg_price,
@@ -112,7 +106,7 @@ class ExecutionLayer:
                             "entry_prices": [entry_price],  # Add this to track prices for average
                             "first_buy": date_str
                         }
-                        capital -= stock_allocation # Counts all money as gone in the first day: Avoids investing future DCA money on other buys
+                        capital = floor2(capital - stock_allocation)  # Counts all money as gone in the first day: Avoids investing future DCA money on other buys
                         current_positions += 1
 
                         print(f"Started DCA for {stock}: Bought 1/5 on {date_str} at {entry_price:,.2f}. Buying 5 {dca_daily_allocation}$ tranches.")
@@ -133,8 +127,8 @@ class ExecutionLayer:
                         date_buy = position_info["Date"]
                         price_buy = position_info["Price"]
 
-                        cashout = n_shares * exit_price
-                        capital += cashout
+                        cashout = floor2(n_shares * exit_price) # Just for safety
+                        capital = floor2(capital + cashout)
                         current_positions -= 1
 
                         # Increase allocation after a sell
@@ -168,8 +162,8 @@ class ExecutionLayer:
                         exit_price = stock_data.iloc[0].get('Close', 0)
                         n_shares = dca_info["filled_shares"]
                         
-                        cashout = n_shares * exit_price
-                        capital += cashout
+                        cashout = floor2(n_shares * exit_price) # Just for safety
+                        capital = floor2(capital + cashout)
                         print(f"Closed DCA {stock} on closing day: Sold at {exit_price:,.2f}. Current capital: {capital:,.2f}")
             except Exception as e:
                 print(f"Error on DCA stock {stock}: {e}")
@@ -185,8 +179,8 @@ class ExecutionLayer:
                 date_buy = position_info["Date"]
                 price_buy = position_info["Price"]
 
-                cashout = n_shares * exit_price
-                capital += cashout
+                cashout = floor2(n_shares * exit_price)
+                capital = floor2(capital + cashout)
                 print(f"Closed {stock} on closing day: Bought on {date_buy} at {price_buy:,.2f}, sold on {last_date_str} at {exit_price:,.2f}. Current capital: {capital:,.2f}")
             except:
                 print(f"Error on stock {stock}: data not present on closing day!")

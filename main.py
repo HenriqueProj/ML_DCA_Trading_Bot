@@ -17,7 +17,7 @@ def main():
     print("\nLoading and preparing data...")
     
     # If data is already loaded, put False
-    load_data = True
+    load_data = False
     
     if load_data:
         # When create_splits=True, it returns splits dictionary
