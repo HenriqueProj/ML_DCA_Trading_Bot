@@ -9,10 +9,13 @@ def floor2(x):
     return math.floor(x * 100) / 100
 
 class ExecutionLayer:
-    # TODO: Track changes in the s&p's constitution
-    #def simulate_portfolio(df_, start_date="2008-05-08", end_date="2025-04-09"):
         
     def simulate_portfolio(df_, start_date=None, end_date=None):
+        DCA_TRANCHES = 5
+        STOP_LOSS_VALUE = 0.20
+        PER_STOCK_ALLOCATION = 0.05
+        STOP_LOSS_COOLDOWN = 10
+
         df_filtered = df_.copy() 
 
         if not(start_date == None or end_date == None):
@@ -33,6 +36,8 @@ class ExecutionLayer:
         dca_positions = {}
         max_concurrent_positions = 20
         current_positions = 0
+
+        stop_loss_cooldown = {}  # stock -> date of last stop loss
 
         # Sort dates for chronological processing
         unique_dates = sorted(df_filtered['Date'].unique())
@@ -56,8 +61,8 @@ class ExecutionLayer:
                 print(f"\nDate: {date_str}")
                 print(f"Predictions distribution: 0(Sell): {sum(predictions==0)}, 1(Hold): {sum(predictions==1)}, 2(Buy): {sum(predictions==2)}")
                 
-                stock_allocation = floor2(0.05 * capital)
-                dca_daily_allocation = floor2(stock_allocation / 5)
+                stock_allocation = floor2(PER_STOCK_ALLOCATION * capital)
+                dca_daily_allocation = floor2(stock_allocation / DCA_TRANCHES)
 
                 # First, process pending DCA from previous days
                 for stock, dca_info in list(dca_positions.items()):
@@ -90,6 +95,35 @@ class ExecutionLayer:
                                 del dca_positions[stock]
                                 print(f"DCA position for {stock} fully filled.")
 
+                """
+                # Second: Checks if stop losses are triggered
+                for idx, (_, row) in enumerate(date_data.iterrows()):
+                    stock = row['Stock']
+
+                    if stock in open_positions:
+                        position_info = open_positions[stock]
+                    
+                        enter_price = position_info["Price"]
+                        open_price = row.get('Open', 0)
+                        
+                        if open_price < enter_price * (1 - STOP_LOSS_VALUE):
+                            open_positions.pop(stock)  # only pop if triggered
+
+                            n_shares = position_info["Shares"]
+                            date_buy = position_info["Date"]
+                            price_buy = position_info["Price"]
+
+                            cashout = floor2(n_shares * open_price) # Just for safety
+                            capital = floor2(capital + cashout)
+                            current_positions -= 1
+
+                            # After stop loss triggered, dont buy the stock for X days
+                            stop_loss_cooldown[stock] = date
+
+                            # Increase allocation after a sell
+                            print(f"{stock} TRIGGERED STOP LOSS ({STOP_LOSS_VALUE * 100}%)!!!!: Bought at {price_buy:,.2f}, sold at {open_price:,.2f}. Current capital: {capital:,.2f}")
+                """
+
                 # 2 loops: one for sells and one for buys (for better debugging)
                 # Buying loop (first, because buy is at Open)
                 for idx, (_, row) in enumerate(date_data.iterrows()):
@@ -97,6 +131,14 @@ class ExecutionLayer:
                     pred = predictions[idx]   
                     
                     if pred == 2 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < max_concurrent_positions):
+                        """
+                        if stock in stop_loss_cooldown:
+                            days_in_cooldown = (date - stop_loss_cooldown[stock]).days
+                            if days_in_cooldown < STOP_LOSS_COOLDOWN:
+                                continue
+                            # Cooldown passed
+                            stop_loss_cooldown.pop(stock)
+                        """
                         entry_price = row.get('Open', 0)
 
                         dca_positions[stock] = {
