@@ -2,16 +2,93 @@ import math
 import pandas as pd
 
 from ml_ensemble import Ensemble
+import itertools
 
+def grid_search_dca_params(X_with_metadata, param_grid=None):
+    if param_grid is None:
+        param_grid = {
+            'conf_thresholds': [
+                (0.5, 0.75),
+                (0.6, 0.8),
+                (0.6, 0.9),
+                (0.55, 0.85),
+            ],
+            'tranche_counts': [
+                (6, 4, 3),  # low_conf, mid_conf, high_conf tranches
+                (5, 4, 3),
+                (5, 3, 2),
+                (4, 3, 2),
+            ],
+            'per_stock_allocation': [0.03, 0.05, 0.07],
+        }
+
+    # Use a validation window (e.g. first 50% of test period)
+    dates = sorted(X_with_metadata['Date'].unique())
+    mid_date = dates[len(dates) // 2]
+    val_data = X_with_metadata[X_with_metadata['Date'] <= mid_date]
+
+    best_params = None
+    best_capital = -np.inf
+    results = []
+
+    combos = list(itertools.product(
+        param_grid['conf_thresholds'],
+        param_grid['tranche_counts'],
+        param_grid['per_stock_allocation'],
+    ))
+    print(f"Testing {len(combos)} combinations...")
+
+    for thresholds, tranches, allocation in combos:
+        final_capital = ExecutionLayer.simulate_portfolio(
+            val_data,
+            dca_params={
+                'conf_low': thresholds[0],
+                'conf_high': thresholds[1],
+                'tranches_low': tranches[0],
+                'tranches_mid': tranches[1],
+                'tranches_high': tranches[2],
+            }
+        )
+
+        results.append({
+            'thresholds': thresholds,
+            'tranches': tranches,
+            'allocation': allocation,
+            'final_capital': final_capital,
+        })
+
+        if final_capital > best_capital:
+            best_capital = final_capital
+            best_params = results[-1]
+
+    results_df = pd.DataFrame(results).sort_values('final_capital', ascending=False)
+    print(f"\nBest params: {best_params}")
+    print(f"Best final capital: {best_capital:.2f}")
+    print(results_df.head(10))
+
+    return best_params, results_df
 
 def floor2(x):
     """Floor a value to 2 decimal places. Avoids investing fractions of cents """
     return math.floor(x * 100) / 100
 
+def calculate_tranches_no(confidence, conf_low=0.6, conf_high=0.9,
+                           tranches_low=5, tranches_mid=4, tranches_high=3):
+    if confidence < conf_low:
+        return tranches_low
+    if confidence < conf_high:
+        return tranches_mid
+    return tranches_high
+
 class ExecutionLayer:
         
-    def simulate_portfolio(df_, start_date=None, end_date=None):
-        DCA_TRANCHES = 5
+    def simulate_portfolio(df_, start_date=None, end_date=None, dca_params=None):
+        if dca_params is None:
+            dca_params = {
+                'conf_low': 0.6, 'conf_high': 0.9,
+                'tranches_low': 5, 'tranches_mid': 4, 'tranches_high': 3,
+            }
+
         STOP_LOSS_VALUE = 0.20
         PER_STOCK_ALLOCATION = 0.05
         STOP_LOSS_COOLDOWN = 10
@@ -57,12 +134,11 @@ class ExecutionLayer:
             if len(X_pred) > 0:
                 # Predict for all stocks on this date at once
                 predictions, confidences = ensemble.predict_with_confidence(X_pred)
-            
+
                 print(f"\nDate: {date_str}")
                 print(f"Predictions distribution: 0(Sell): {sum(predictions==0)}, 1(Hold): {sum(predictions==1)}, 2(Buy): {sum(predictions==2)}")
                 
                 stock_allocation = floor2(PER_STOCK_ALLOCATION * capital)
-                dca_daily_allocation = floor2(stock_allocation / DCA_TRANCHES)
 
                 # First, process pending DCA from previous days
                 for stock, dca_info in list(dca_positions.items()):
@@ -129,7 +205,11 @@ class ExecutionLayer:
                 for idx, (_, row) in enumerate(date_data.iterrows()):
                     stock = row['Stock']
                     pred = predictions[idx]   
-                    
+                    conf = confidences[idx]
+
+                    dca_tranches = calculate_tranches_no(conf, dca_params["conf_low"], dca_params["conf_high"], dca_params["tranches_low"], dca_params["tranches_mid"], dca_params["tranches_high"])
+                    dca_daily_allocation = floor2(stock_allocation / dca_tranches)
+
                     if pred == 2 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < max_concurrent_positions):
                         """
                         if stock in stop_loss_cooldown:
@@ -150,8 +230,7 @@ class ExecutionLayer:
                         }
                         capital = floor2(capital - stock_allocation)  # Counts all money as gone in the first day: Avoids investing future DCA money on other buys
                         current_positions += 1
-
-                        print(f"Started DCA for {stock}: Bought 1/5 on {date_str} at {entry_price:,.2f}. Buying 5 {dca_daily_allocation}$ tranches.")
+                        print(f"Started DCA for {stock}: Bought 1/{dca_tranches} on {date_str} at {entry_price:,.2f}. Buying 5 {dca_daily_allocation}$ tranches. Confidence: {conf:,.2f}")
                     
                 # Selling loop (Second - sell at Close)
                 for idx, (_, row) in enumerate(date_data.iterrows()):
