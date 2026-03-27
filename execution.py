@@ -3,70 +3,9 @@ import pandas as pd
 
 from ml_ensemble import Ensemble
 import itertools
-
-def grid_search_dca_params(X_with_metadata, param_grid=None):
-    if param_grid is None:
-        param_grid = {
-            'conf_thresholds': [
-                (0.5, 0.75),
-                (0.6, 0.8),
-                (0.6, 0.9),
-                (0.55, 0.85),
-            ],
-            'tranche_counts': [
-                (6, 4, 3),  # low_conf, mid_conf, high_conf tranches
-                (5, 4, 3),
-                (5, 3, 2),
-                (4, 3, 2),
-            ],
-            'per_stock_allocation': [0.03, 0.05, 0.07],
-        }
-
-    # Use a validation window (e.g. first 50% of test period)
-    dates = sorted(X_with_metadata['Date'].unique())
-    mid_date = dates[len(dates) // 2]
-    val_data = X_with_metadata[X_with_metadata['Date'] <= mid_date]
-
-    best_params = None
-    best_capital = -np.inf
-    results = []
-
-    combos = list(itertools.product(
-        param_grid['conf_thresholds'],
-        param_grid['tranche_counts'],
-        param_grid['per_stock_allocation'],
-    ))
-    print(f"Testing {len(combos)} combinations...")
-
-    for thresholds, tranches, allocation in combos:
-        final_capital = ExecutionLayer.simulate_portfolio(
-            val_data,
-            dca_params={
-                'conf_low': thresholds[0],
-                'conf_high': thresholds[1],
-                'tranches_low': tranches[0],
-                'tranches_mid': tranches[1],
-                'tranches_high': tranches[2],
-            }
-        )
-
-        results.append({
-            'thresholds': thresholds,
-            'tranches': tranches,
-            'allocation': allocation,
-            'final_capital': final_capital,
-        })
-
-        if final_capital > best_capital:
-            best_capital = final_capital
-            best_params = results[-1]
-
-    results_df = pd.DataFrame(results).sort_values('final_capital', ascending=False)
-    print(f"\nBest params: {best_params}")
-    print(f"Best final capital: {best_capital:.2f}")
-    print(results_df.head(10))
-
-    return best_params, results_df
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.inspection import permutation_importance
 
 def floor2(x):
     """Floor a value to 2 decimal places. Avoids investing fractions of cents """
@@ -80,7 +19,100 @@ def calculate_tranches_no(confidence, conf_low=0.6, conf_high=0.9,
         return tranches_mid
     return tranches_high
 
+def calculate_sp_value(date_prices):
+    value = 0
+
+    for entry in date_prices:
+        value += entry["Close"]
+    return value
+    
 class ExecutionLayer:
+    def print_feature_importances(ensemble, X_val, y_val):
+        result = permutation_importance(
+            ensemble, X_val, y_val,   # use a held-out validation set
+            n_repeats=10,
+            random_state=42,
+            n_jobs=-1
+        )
+
+        # Sort by importance
+        feature_names = X_val.columns if hasattr(X_val, 'columns') else [f'f{i}' for i in range(X.shape[1])]
+        sorted_idx = result.importances_mean.argsort()[::-1]
+
+        for i in sorted_idx:
+            print(f"{feature_names[i]}: {result.importances_mean[i]:.4f} ± {result.importances_std[i]:.4f}")
+
+    def grid_search_dca_params(X_with_metadata, param_grid=None):
+        if param_grid is None:
+            param_grid = {
+                'conf_thresholds': [
+                    (0.5, 0.75),
+                    (0.6, 0.8),
+                    (0.6, 0.9),
+                    (0.55, 0.85),
+                ],
+                'tranche_counts': [
+                    (6, 4, 3),  # low_conf, mid_conf, high_conf tranches
+                    (5, 4, 3),
+                    (5, 3, 2),
+                    (4, 3, 2),
+                ],
+                #'per_stock_allocation': [0.03, 0.05, 0.07],
+            }
+
+        # Use a validation window (e.g. first 50% of test period)
+        dates = sorted(X_with_metadata['Date'].unique())
+        mid_date = dates[len(dates) // 2]
+        val_data = X_with_metadata[X_with_metadata['Date'] <= mid_date]
+
+        best_params = None
+        best_capital = -np.inf
+        results = []
+
+        combos = list(itertools.product(
+            param_grid['conf_thresholds'],
+            param_grid['tranche_counts'],
+            #param_grid['per_stock_allocation'],
+        ))
+        print(f"Testing {len(combos)} combinations...")
+
+        #for thresholds, tranches, allocation in combos:
+        for thresholds, tranches in combos: 
+            final_capital = ExecutionLayer.simulate_portfolio(
+                val_data,
+                dca_params={
+                    'conf_low': thresholds[0],
+                    'conf_high': thresholds[1],
+                    'tranches_low': tranches[0],
+                    'tranches_mid': tranches[1],
+                    'tranches_high': tranches[2],
+                }
+            )
+
+            results.append({
+                'thresholds': thresholds,
+                'tranches': tranches,
+                #'allocation': allocation,
+                'final_capital': final_capital,
+            })
+
+            if final_capital > best_capital:
+                best_capital = final_capital
+                best_params = results[-1]
+
+        results_df = pd.DataFrame(results).sort_values('final_capital', ascending=False)
+        print(f"\nBest params: {best_params}")
+        print(f"Best final capital: {best_capital:.2f}")
+        print(results_df.head(10))
+
+        best_dca_params = {
+            'conf_low':      best_params['thresholds'][0],
+            'conf_high':     best_params['thresholds'][1],
+            'tranches_low':  best_params['tranches'][0],
+            'tranches_mid':  best_params['tranches'][1],
+            'tranches_high': best_params['tranches'][2],
+        }
+        return best_dca_params, results_df
         
     def simulate_portfolio(df_, start_date=None, end_date=None, dca_params=None):
         if dca_params is None:
@@ -113,6 +145,14 @@ class ExecutionLayer:
         dca_positions = {}
         max_concurrent_positions = 20
         current_positions = 0
+
+        # Diagnostic
+        unique_dates = sorted(df_filtered['Date'].unique())
+        first_date_data = df_filtered[df_filtered['Date'] == unique_dates[0]]
+        stock_start_prices = {row['Stock']: row['Close'] for _, row in first_date_data.iterrows()}
+
+        sp_prices = []
+        portfolio = []
 
         stop_loss_cooldown = {}  # stock -> date of last stop loss
 
@@ -223,7 +263,7 @@ class ExecutionLayer:
 
                         dca_positions[stock] = {
                             "filled_shares": dca_daily_allocation / entry_price,
-                            "pending_days":  4,
+                            "pending_days":  dca_tranches - 1,
                             "daily_investment": dca_daily_allocation,
                             "entry_prices": [entry_price],  # Add this to track prices for average
                             "first_buy": date_str
@@ -265,7 +305,25 @@ class ExecutionLayer:
                         held_stocks += 1
                 held_stocks += len(dca_positions)
                 print(f"Held {held_stocks} stocks (pending DCA + fully bought).")
+            
+            position_value = sum(
+                open_positions[s]["Shares"] * date_data[date_data["Stock"] == s].iloc[0]["Close"]
+                for s in open_positions
+                if not date_data[date_data["Stock"] == s].empty
+            )
+            portfolio.append(capital + position_value)
+            # Inside the date loop, replace calculate_sp_value:
+            normalized_prices = []
+            for _, row in date_data.iterrows():
+                stock = row['Stock']
+                if stock in stock_start_prices and stock_start_prices[stock] > 0:
+                    normalized_prices.append(row['Close'] / stock_start_prices[stock])
 
+            if normalized_prices:
+                sp_prices.append((sum(normalized_prices) / len(normalized_prices)) * 1000)
+            else:
+                print("VALUE NOT PRESENT!!!!!!!!!!!!!!")
+                sp_prices.append(sp_prices[-1])
 
         # Time ended - Close all open positions
         last_date = unique_dates[-1]
@@ -303,7 +361,15 @@ class ExecutionLayer:
                 cashout = floor2(n_shares * exit_price)
                 capital = floor2(capital + cashout)
                 print(f"Closed {stock} on closing day: Bought on {date_buy} at {price_buy:,.2f}, sold on {last_date_str} at {exit_price:,.2f}. Current capital: {capital:,.2f}")
-            except:
-                print(f"Error on stock {stock}: data not present on closing day!")
+            except Exception as e:
+                print(f"Error on DCA stock {stock}: {e}")
+
+        fig, ax = plt.subplots()
+        ax.plot(unique_dates, portfolio, label="Portfolio")
+        ax.plot(unique_dates, sp_prices, label="S&P")
+        ax.legend()
+        fig.savefig('portfolio_vs_s&p500.png')
+        plt.show()
+        plt.close(fig)
 
         return capital

@@ -3,3 +3,4 @@ __pycache__
 utils.py
 Data/
 out
+*.png

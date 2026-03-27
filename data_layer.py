@@ -78,6 +78,15 @@ class DataLayer:
         train_data = data[data['Date'] <= split_date]
         test_data = data[data['Date'] > split_date]
         
+        # Repeat to create validation set
+        unique_test_dates = test_data['Date'].sort_values().unique()
+        split_test_idx = int(len(unique_test_dates) * (0.5))
+        split_test_date = unique_test_dates[split_test_idx]
+
+        # Split by date
+        validation_data = test_data[test_data['Date'] <= split_test_date]
+        test_data = test_data[test_data['Date'] > split_test_date]
+
         # Columns
         feature_columns = X.columns.tolist()
         metadata_columns = ['Stock', 'Date', 'Open', 'Close']
@@ -94,6 +103,11 @@ class DataLayer:
                 'y': train_data['Target'].reset_index(drop=True).astype(int),
                 'X_with_metadata': train_data[all_columns].reset_index(drop=True)
             },
+            'validation': {
+                'X': validation_data[feature_columns].reset_index(drop=True),
+                'y': validation_data['Target'].reset_index(drop=True).astype(int),
+                'X_with_metadata': validation_data[all_columns].reset_index(drop=True)
+            },
             'test': {
                 'X': test_data[feature_columns].reset_index(drop=True),
                 'y': test_data['Target'].reset_index(drop=True).astype(int),
@@ -108,7 +122,7 @@ class DataLayer:
         
         # Show class distribution in each split
         print("\nClass distribution:")
-        for split_name in ['train', 'test']:
+        for split_name in ['train', 'validation', 'test']:
             print(f"{split_name.capitalize()}:")
             print(splits[split_name]['y'].value_counts(normalize=True).sort_index())
         
@@ -148,7 +162,7 @@ class DataLayer:
         """Load train/test splits from CSV files"""
         
         splits = {}
-        for split_name in ['train', 'test']:
+        for split_name in ['train', 'validation', 'test']:
             splits[split_name] = {
                 'X': pd.read_csv(f"{base_path}X_{split_name}.csv"),
                 'y': pd.read_csv(f"{base_path}y_{split_name}.csv")['Target'].astype(int).reset_index(drop=True),
