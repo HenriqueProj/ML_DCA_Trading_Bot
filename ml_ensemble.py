@@ -3,6 +3,7 @@ from sklearn.ensemble import RandomForestClassifier, VotingClassifier
 from sklearn import svm
 from sklearn.inspection import permutation_importance
 from sklearn.metrics import accuracy_score, f1_score
+from sklearn.utils.class_weight import compute_sample_weight
 
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -25,6 +26,7 @@ class Ensemble():
 
     def create_train_model(self, X,y, file='ensemble.joblib'):
         # TODO: Ver (e adicionar) parametros, etc...
+        
         svm_model = make_pipeline(
             StandardScaler(),  # SVM requires scaled features!
             svm.SVC(
@@ -33,11 +35,14 @@ class Ensemble():
                 random_state=42,
                 verbose=2,
                 decision_function_shape='ovr',
+                class_weight='balanced',
+
+                # Tuned
+                max_iter=5000,          # stop earlier
                 
                 # PERFORMANCE
                 #shrinking=False         # Sugerido pelo output do modelo
                 cache_size=1000,       # default is 200MB
-                max_iter=5000          # stop earlier
             )
         )
         xgb_model = xgb.XGBClassifier(
@@ -46,7 +51,7 @@ class Ensemble():
             random_state=42,
             verbosity=3,   
             num_class=3,
-            
+
             # PERFORMANCE
             tree_method='hist',
             device="cuda",
@@ -58,9 +63,12 @@ class Ensemble():
             #colsample_bytree=0.8,
         )   
         rf_model = RandomForestClassifier(
-            max_depth=8,      # <---- Ver tambem para os outros
             random_state=42,
             verbose=2,
+
+            # Tuned
+            max_depth= 15, 
+            class_weight= 'balanced',
             #n_classes=3
         )
 
@@ -70,9 +78,7 @@ class Ensemble():
             # PERFORMANCE
             #n_jobs=-1
         )
-        
-        # Train, then store model
-        ensemble.fit(X,y)
+        ensemble.fit(X, y)
         joblib.dump(ensemble, file)
 
         return ensemble

@@ -211,7 +211,7 @@ class ExecutionLayer:
                                 del dca_positions[stock]
                                 print(f"DCA position for {stock} fully filled.")
 
-                """
+                
                 # Second: Checks if stop losses are triggered
                 for idx, (_, row) in enumerate(date_data.iterrows()):
                     stock = row['Stock']
@@ -238,7 +238,7 @@ class ExecutionLayer:
 
                             # Increase allocation after a sell
                             print(f"{stock} TRIGGERED STOP LOSS ({STOP_LOSS_VALUE * 100}%)!!!!: Bought at {price_buy:,.2f}, sold at {open_price:,.2f}. Current capital: {capital:,.2f}")
-                """
+                
 
                 # 2 loops: one for sells and one for buys (for better debugging)
                 # Buying loop (first, because buy is at Open)
@@ -250,15 +250,15 @@ class ExecutionLayer:
                     dca_tranches = calculate_tranches_no(conf, dca_params["conf_low"], dca_params["conf_high"], dca_params["tranches_low"], dca_params["tranches_mid"], dca_params["tranches_high"])
                     dca_daily_allocation = floor2(stock_allocation / dca_tranches)
 
-                    if pred == 2 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < max_concurrent_positions):
-                        """
+                    if pred == 2 and conf > 0.4 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < max_concurrent_positions):
+                        
                         if stock in stop_loss_cooldown:
                             days_in_cooldown = (date - stop_loss_cooldown[stock]).days
                             if days_in_cooldown < STOP_LOSS_COOLDOWN:
                                 continue
                             # Cooldown passed
                             stop_loss_cooldown.pop(stock)
-                        """
+                        
                         entry_price = row.get('Open', 0)
 
                         dca_positions[stock] = {
@@ -276,9 +276,10 @@ class ExecutionLayer:
                 for idx, (_, row) in enumerate(date_data.iterrows()):
                     stock = row['Stock']
                     pred = predictions[idx]
+                    conf = confidences[idx]
 
                     # Portfolio logic
-                    if pred == 0 and stock in open_positions:
+                    if pred == 0  and conf > 0.4 and stock in open_positions:
                         # Calculate P&L
                         position_info = open_positions.pop(stock)
                         
@@ -311,7 +312,21 @@ class ExecutionLayer:
                 for s in open_positions
                 if not date_data[date_data["Stock"] == s].empty
             )
-            portfolio.append(capital + position_value)
+
+            dca_value = sum(
+                dca_info["filled_shares"] * date_data[date_data["Stock"] == s].iloc[0]["Close"]
+                for s, dca_info in dca_positions.items()
+                if not date_data[date_data["Stock"] == s].empty
+            )
+            
+            dca_reserved = sum(
+                dca_info["pending_days"] * dca_info["daily_investment"]
+                for dca_info in dca_positions.values()
+            )
+
+            portfolio.append(capital + position_value + dca_value + dca_reserved)
+
+
             # Inside the date loop, replace calculate_sp_value:
             normalized_prices = []
             for _, row in date_data.iterrows():
@@ -343,6 +358,10 @@ class ExecutionLayer:
                         
                         cashout = floor2(n_shares * exit_price) # Just for safety
                         capital = floor2(capital + cashout)
+
+                        # Money for tranches is pre-allocated after first tranche - refund it in the final day
+                        unspent = dca_info["pending_days"] * dca_info["daily_investment"]
+                        capital = floor2(capital + unspent)
                         print(f"Closed DCA {stock} on closing day: Sold at {exit_price:,.2f}. Current capital: {capital:,.2f}")
             except Exception as e:
                 print(f"Error on DCA stock {stock}: {e}")
@@ -368,7 +387,7 @@ class ExecutionLayer:
         ax.plot(unique_dates, portfolio, label="Portfolio")
         ax.plot(unique_dates, sp_prices, label="S&P")
         ax.legend()
-        fig.savefig('portfolio_vs_s&p500.png')
+        fig.savefig('Data/portfolio_vs_s&p500.png')
         plt.show()
         plt.close(fig)
 

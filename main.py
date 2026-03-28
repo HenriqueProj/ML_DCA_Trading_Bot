@@ -62,7 +62,7 @@ def full_diagnostic(model, splits):
     axes[2].legend()
 
     plt.tight_layout()
-    plt.savefig('confidence_diagnostic.png', dpi=150)
+    plt.savefig('Data/confidence_diagnostic.png', dpi=150)
     plt.show()
 
     # ── 4. Confusion matrix ──────────────────────────────────────────────────
@@ -75,7 +75,7 @@ def full_diagnostic(model, splits):
         disp.plot(ax=ax, colorbar=False)
         ax.set_title(f'{title} confusion matrix')
     plt.tight_layout()
-    plt.savefig('confusion_matrix_diagnostic.png', dpi=150)
+    plt.savefig('Data/confusion_matrix_diagnostic.png', dpi=150)
     plt.show()
 
     # ── 5. Label leakage check ───────────────────────────────────────────────
@@ -112,7 +112,7 @@ def main():
         splits = DataLayer.load_splits_from_csv()
 
     # CHANGE IF MODEL IS NOT PRETRAINED
-    pretrained = True 
+    pretrained = False 
 
     if not pretrained:
         # Trains and serializes model
@@ -128,14 +128,14 @@ def main():
     # Predictions
     print("Executing!")
     X_with_metadata = splits['test']['X_with_metadata']
-    #results = full_diagnostic(Ensemble(), splits)
+    results = full_diagnostic(Ensemble(), splits)
+    #ExecutionLayer.simulate_portfolio(X_with_metadata)  # Use test metadata, not full dataset
 
-    X_validation = splits['validation']['X']
-    y_validation = splits['validation']['y']
-
+    #X_validation = splits['validation']['X']
+    #y_validation = splits['validation']['y']
     # Tune hyperparameters
     #results = Ensemble(tune=True).tune(splits['train']['X'], splits['train']['y'], X_validation, y_validation, n_trials=30)
-    ExecutionLayer.print_feature_importances(Ensemble(), X_val=X_validation, y_val=y_validation)
+    #ExecutionLayer.print_feature_importances(Ensemble(), X_val=X_validation, y_val=y_validation)
     # Do grid search, then evaluate results
     #best_params, search_results = ExecutionLayer.grid_search_dca_params(splits['test']['X_with_metadata'])
     #ExecutionLayer.simulate_portfolio(
@@ -143,7 +143,6 @@ def main():
     #    dca_params=best_params
     #)
 
-    #ExecutionLayer.simulate_portfolio(X_with_metadata)  # Use test metadata, not full dataset
 
 
 if __name__ == "__main__":
