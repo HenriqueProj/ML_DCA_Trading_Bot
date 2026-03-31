@@ -33,28 +33,29 @@ class Ensemble():
                 kernel='rbf',
                 probability=True,
                 random_state=42,
-                verbose=2,
                 decision_function_shape='ovr',
-                class_weight='balanced',
-
-                # Tuned
+                #class_weight='balanced',
                 max_iter=5000,          # stop earlier
                 
+                #Tuned
+                C=7.5,
+
+                #verbose=2,
                 # PERFORMANCE
                 #shrinking=False         # Sugerido pelo output do modelo
-                cache_size=1000,       # default is 200MB
+                cache_size=4000,       # default is 200MB
             )
         )
         xgb_model = xgb.XGBClassifier(
             objective='multi:softprob', 
             eval_metric='mlogloss', 
             random_state=42,
-            verbosity=3,   
             num_class=3,
 
             # PERFORMANCE
             tree_method='hist',
             device="cuda",
+            #verbosity=3,   
             #max_depth=6,          # shallower trees
             #n_estimators=200,     # limit number of trees
             #learning_rate=0.1,
@@ -64,11 +65,9 @@ class Ensemble():
         )   
         rf_model = RandomForestClassifier(
             random_state=42,
-            verbose=2,
-
-            # Tuned
-            max_depth= 15, 
-            class_weight= 'balanced',
+            max_depth= 7, 
+            #verbose=2,
+            #class_weight= 'balanced',
             #n_classes=3
         )
 
@@ -96,12 +95,27 @@ class Ensemble():
         """Return class probabilities for each sample."""
         return self.ensemble.predict_proba(X)
     
-    def predict_with_confidence(self, X):
+    def predict_with_confidence(self, X, debug=False):
         """Return predicted class and its probability (confidence)."""
         proba = self.predict_proba(X)
         pred = self.predict(X)
-        # Confidence is the probability of the predicted class
         confidence = np.max(proba, axis=1)
+
+        if debug:
+            estimator_names = [name for name, _ in self.ensemble.estimators]
+            individual = [
+                (name, estimator.predict_proba(X), estimator.predict(X))
+                for name, estimator in zip(estimator_names, self.ensemble.estimators_)
+            ]
+    
+            for i in range(len(X)):
+                print(f"\n[DEBUG] Sample {i}:")
+                for name, ind_proba, ind_pred in individual:
+                    ind_conf = np.max(ind_proba[i])
+                    ind_pred_from_proba = np.argmax(ind_proba[i])
+                    print(f"  {name.upper():>4}: class={ind_pred_from_proba}, confidence={ind_conf:.4f}, proba={ind_proba[i]}")
+                print(f"  {'ENS':>4}: class={pred[i]},  confidence={confidence[i]:.4f}, proba={proba[i]}")
+
         return pred, confidence
 
     def score(self, X, y):

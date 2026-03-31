@@ -112,7 +112,7 @@ def main():
         splits = DataLayer.load_splits_from_csv()
 
     # CHANGE IF MODEL IS NOT PRETRAINED
-    pretrained = False 
+    pretrained = True 
 
     if not pretrained:
         # Trains and serializes model
@@ -128,14 +128,14 @@ def main():
     # Predictions
     print("Executing!")
     X_with_metadata = splits['test']['X_with_metadata']
-    results = full_diagnostic(Ensemble(), splits)
-    #ExecutionLayer.simulate_portfolio(X_with_metadata)  # Use test metadata, not full dataset
+    #results = full_diagnostic(Ensemble(), splits)
+    ExecutionLayer.simulate_portfolio(X_with_metadata)
 
     #X_validation = splits['validation']['X']
     #y_validation = splits['validation']['y']
+    #ExecutionLayer.print_feature_importances(Ensemble(), X_val=X_validation, y_val=y_validation)
     # Tune hyperparameters
     #results = Ensemble(tune=True).tune(splits['train']['X'], splits['train']['y'], X_validation, y_validation, n_trials=30)
-    #ExecutionLayer.print_feature_importances(Ensemble(), X_val=X_validation, y_val=y_validation)
     # Do grid search, then evaluate results
     #best_params, search_results = ExecutionLayer.grid_search_dca_params(splits['test']['X_with_metadata'])
     #ExecutionLayer.simulate_portfolio(

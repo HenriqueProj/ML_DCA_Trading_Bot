@@ -190,13 +190,15 @@ class DataLayer:
 
     # TODO: Rever consoante especificação (incluindo feature_columns)
     def generate_features_for_stock(df):
+        # NOTE: Features removed because low feature importance scores
+        # Or not used for now (TODO: if readded, add in list of features!!!)
         if len(df) < 60:
             return df
         
         df = df.copy()
         # ============= TREND INDICATORS =============
         # Simple Moving Averages
-        df['SMA_10'] = ta.sma(df['Close'], length=10)
+        #df['SMA_10'] = ta.sma(df['Close'], length=10)
         df['SMA_20'] = ta.sma(df['Close'], length=20)
         df['SMA_50'] = ta.sma(df['Close'], length=50)
         
@@ -225,7 +227,7 @@ class DataLayer:
         
         # Additional MACD features
         df['MACD_histogram'] = df['MACDh_12_26_9']
-        df['MACD_signal_diff'] = df['MACD_12_26_9'] - df['MACDs_12_26_9']
+        #df['MACD_signal_diff'] = df['MACD_12_26_9'] - df['MACDs_12_26_9']
         df['MACD_histogram_change'] = df['MACDh_12_26_9'].diff()
         
         # ============= VOLATILITY INDICATORS =============
@@ -242,7 +244,7 @@ class DataLayer:
         df['ATR_7'] = ta.atr(df['High'], df['Low'], df['Close'], length=7)
         
         # Normalized ATR (volatility relative to price)
-        df['ATR_percent'] = df['ATR_14'] / df['Close'] * 100
+        #df['ATR_percent'] = df['ATR_14'] / df['Close'] * 100
         
         # ============= VOLUME INDICATORS =============
         # On-Balance Volume (OBV)
@@ -274,7 +276,7 @@ class DataLayer:
         # Returns and volatility
         # Create features
         df['Returns'] = df['Close'].pct_change()            # Daily returns
-        df['Volume_Change'] = df['Volume'].pct_change()     # Volume change
+        #df['Volume_Change'] = df['Volume'].pct_change()     # Volume change
         df['High-Low'] = df['High'] - df['Low']             # Daily range
         df['Close-Open'] = df['Close'] - df['Open']         # Daily change
 
@@ -350,28 +352,29 @@ class DataLayer:
 
         # Multi class problem:
         # Use rolling percentiles to ensure balanced signals
-        window = 20
-        future_returns = df.groupby('Stock')['Close'].pct_change().shift(-1)
+        window = 60
+        future_returns = df.groupby('Stock')['Close'].transform(
+            lambda x: x.pct_change().shift(-5)
+        )
 
-        # rolling quantiles per stock (use transform so result aligns with df)
-        q70 = future_returns.groupby(df['Stock']).transform(lambda s: s.rolling(window, min_periods=1).quantile(0.7))
-        q30 = future_returns.groupby(df['Stock']).transform(lambda s: s.rolling(window, min_periods=1).quantile(0.3))
+        past_returns = df.groupby('Stock')['Close'].pct_change()
+        q70 = past_returns.groupby(df['Stock']).transform(
+            lambda s: s.rolling(window, min_periods=1).quantile(0.7)
+        )
+        q30 = past_returns.groupby(df['Stock']).transform(
+            lambda s: s.rolling(window, min_periods=1).quantile(0.3)
+        )
 
         df['Target'] = 1
         df.loc[future_returns > q70, 'Target'] = 2
         df.loc[future_returns < q30, 'Target'] = 0
 
-
-        # Clean the data
-        print("Cleaning data...")
-        df = DataLayer.clean_data(df)
-
         feature_columns = [
             # Price-based
-            'Returns', 'Volume_Change', 'High-Low', 'Close-Open',
+            'Returns', 'High-Low', 'Close-Open',
             
             # Moving Averages
-            'SMA_10', 'SMA_20', 'SMA_50',
+            'SMA_20', 'SMA_50',
             'EMA_12', 'EMA_20', 'EMA_26',
             #'SMA_20_50_ratio', 'EMA_12_26_ratio',
             
@@ -382,10 +385,10 @@ class DataLayer:
             
             # MACD
             'MACD_12_26_9', 'MACDs_12_26_9', 'MACDh_12_26_9',
-            'MACD_signal_diff', 'MACD_histogram_change',
+            'MACD_histogram_change',
             
             # Volatility
-            'ATR_14', 'ATR_7', 'ATR_percent',
+            'ATR_14', 'ATR_7',
             'BB_position', 'BB_width',
             'BBP_20_2.0_2.0',  # Bollinger Band %B
             
@@ -399,17 +402,22 @@ class DataLayer:
             'DMI_diff', 'DMI_strength'
         ]
 
-        """
+        
         # Add lag features for key indicators
         for lag in [1, 2, 3, 5]:
-            df[f'Returns_lag_{lag}'] = df['Returns'].shift(lag)
-            df[f'RSI_lag_{lag}'] = df['RSI_14'].shift(lag)
-            df[f'Volume_ratio_lag_{lag}'] = df['Volume_ratio'].shift(lag)
-            df[f'ATR_lag_{lag}'] = df['ATR_percent'].shift(lag)
+            df[f'Returns_lag_{lag}'] = df.groupby('Stock')['Returns'].shift(lag)
+            df[f'RSI_lag_{lag}'] = df.groupby('Stock')['RSI_14'].shift(lag)
+            df[f'BB_position_lag_{lag}'] = df.groupby('Stock')['BB_position'].shift(lag)
+            #df[f'Volume_ratio_lag_{lag}'] = df['Volume_ratio'].shift(lag)
+            #df[f'ATR_lag_{lag}'] = df['ATR_percent'].shift(lag)
             feature_columns.extend([f'Returns_lag_{lag}', f'RSI_lag_{lag}', 
-                                f'Volume_ratio_lag_{lag}', f'ATR_lag_{lag}'])
-        """
-        
+                                f'BB_position_lag_{lag}'])
+    
+
+        # Clean the data
+        print("Cleaning data...")
+        df = DataLayer.clean_data(df)
+
         metadata = df[['Stock', 'Date', 'Open', 'Close']]
         X = df[feature_columns]
         y = df['Target']

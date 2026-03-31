@@ -6,6 +6,8 @@ import itertools
 import numpy as np
 import matplotlib.pyplot as plt
 from sklearn.inspection import permutation_importance
+import matplotlib.pyplot as plt
+import matplotlib.ticker as mticker
 
 def floor2(x):
     """Floor a value to 2 decimal places. Avoids investing fractions of cents """
@@ -26,6 +28,62 @@ def calculate_sp_value(date_prices):
         value += entry["Close"]
     return value
     
+
+def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices, save_path='Data/entries_exits_vs_sp.png'):
+    """
+    Bar chart of daily entries/exits with S&P normalised index on a twin axis.
+ 
+    Parameters
+    ----------
+    unique_dates  : list of datetime-like  – one per trading day
+    daily_entries : list[int]              – number of buys opened each day
+    daily_exits   : list[int]              – number of positions closed each day
+    sp_prices     : list[float]            – normalised S&P basket value (base=1000)
+    save_path     : str
+    """
+    x = np.arange(len(unique_dates))
+    bar_w = 0.4
+ 
+    fig, ax1 = plt.subplots(figsize=(16, 5))
+ 
+    # --- bars ---
+    ax1.bar(x - bar_w / 2, daily_entries, width=bar_w, label='Entries', color='#1d9e75', alpha=0.80, zorder=2)
+    ax1.bar(x + bar_w / 2, daily_exits,   width=bar_w, label='Exits',   color='#d85a30', alpha=0.80, zorder=2)
+    ax1.set_ylabel('Trades per day', fontsize=10)
+    ax1.yaxis.set_major_locator(mticker.MaxNLocator(integer=True))
+    ax1.set_ylim(0, 22)           # cap at 20 + a little headroom
+    ax1.tick_params(axis='y', labelsize=9)
+ 
+    # x-axis: show ~one label per month
+    step = max(1, len(unique_dates) // 24)
+    tick_positions = x[::step]
+    tick_labels    = [d.strftime('%b %y') if hasattr(d, 'strftime') else str(d)[:7]
+                      for d in unique_dates[::step]]
+    ax1.set_xticks(tick_positions)
+    ax1.set_xticklabels(tick_labels, rotation=45, ha='right', fontsize=8)
+    ax1.set_xlim(-1, len(x))
+    ax1.grid(axis='y', linestyle='--', linewidth=0.4, alpha=0.5, zorder=0)
+ 
+    # --- S&P line on twin axis ---
+    ax2 = ax1.twinx()
+    ax2.plot(x, sp_prices, color='#378add', linewidth=1.4, label='S&P basket', zorder=3)
+    ax2.set_ylabel('S&P basket (base 1 000)', fontsize=10, color='#185fa5')
+    ax2.tick_params(axis='y', labelcolor='#185fa5', labelsize=9)
+    ax2.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f'{v:,.0f}'))
+ 
+    # --- combined legend ---
+    handles1, labels1 = ax1.get_legend_handles_labels()
+    handles2, labels2 = ax2.get_legend_handles_labels()
+    ax1.legend(handles1 + handles2, labels1 + labels2,
+               loc='upper left', fontsize=9, framealpha=0.7)
+ 
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=150)
+    plt.show()
+    plt.close(fig)
+    print(f"Saved → {save_path}")
+
+
 class ExecutionLayer:
     def print_feature_importances(ensemble, X_val, y_val):
         result = permutation_importance(
@@ -122,7 +180,7 @@ class ExecutionLayer:
             }
 
         STOP_LOSS_VALUE = 0.20
-        PER_STOCK_ALLOCATION = 0.05
+        MAX_CONCURRENT_POSITIONS = 20
         STOP_LOSS_COOLDOWN = 10
 
         df_filtered = df_.copy() 
@@ -143,7 +201,6 @@ class ExecutionLayer:
         capital = 1000
         open_positions = {}
         dca_positions = {}
-        max_concurrent_positions = 20
         current_positions = 0
 
         # Diagnostic
@@ -153,6 +210,8 @@ class ExecutionLayer:
 
         sp_prices = []
         portfolio = []
+        daily_entries = []
+        daily_exits   = []
 
         stop_loss_cooldown = {}  # stock -> date of last stop loss
 
@@ -161,6 +220,9 @@ class ExecutionLayer:
         print(f"Simulation period: {unique_dates[0].date()} to {unique_dates[-1].date()}")
 
         for date in unique_dates:
+            entries_today = 0
+            exits_today   = 0
+
             date_str = date if isinstance(date, str) else date.strftime("%Y-%m-%d")
             
             # Get all stocks for this date
@@ -178,7 +240,10 @@ class ExecutionLayer:
                 print(f"\nDate: {date_str}")
                 print(f"Predictions distribution: 0(Sell): {sum(predictions==0)}, 1(Hold): {sum(predictions==1)}, 2(Buy): {sum(predictions==2)}")
                 
-                stock_allocation = floor2(PER_STOCK_ALLOCATION * capital)
+                if current_positions >= MAX_CONCURRENT_POSITIONS:
+                    stock_allocation = 0
+                else:
+                    stock_allocation = floor2(capital / (MAX_CONCURRENT_POSITIONS - current_positions))
 
                 # First, process pending DCA from previous days
                 for stock, dca_info in list(dca_positions.items()):
@@ -211,7 +276,7 @@ class ExecutionLayer:
                                 del dca_positions[stock]
                                 print(f"DCA position for {stock} fully filled.")
 
-                
+                """
                 # Second: Checks if stop losses are triggered
                 for idx, (_, row) in enumerate(date_data.iterrows()):
                     stock = row['Stock']
@@ -238,7 +303,7 @@ class ExecutionLayer:
 
                             # Increase allocation after a sell
                             print(f"{stock} TRIGGERED STOP LOSS ({STOP_LOSS_VALUE * 100}%)!!!!: Bought at {price_buy:,.2f}, sold at {open_price:,.2f}. Current capital: {capital:,.2f}")
-                
+                """
 
                 # 2 loops: one for sells and one for buys (for better debugging)
                 # Buying loop (first, because buy is at Open)
@@ -250,15 +315,15 @@ class ExecutionLayer:
                     dca_tranches = calculate_tranches_no(conf, dca_params["conf_low"], dca_params["conf_high"], dca_params["tranches_low"], dca_params["tranches_mid"], dca_params["tranches_high"])
                     dca_daily_allocation = floor2(stock_allocation / dca_tranches)
 
-                    if pred == 2 and conf > 0.4 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < max_concurrent_positions):
-                        
+                    if pred == 2 and conf >= 0.35 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < MAX_CONCURRENT_POSITIONS):
+                        """
                         if stock in stop_loss_cooldown:
                             days_in_cooldown = (date - stop_loss_cooldown[stock]).days
                             if days_in_cooldown < STOP_LOSS_COOLDOWN:
                                 continue
                             # Cooldown passed
                             stop_loss_cooldown.pop(stock)
-                        
+                        """
                         entry_price = row.get('Open', 0)
 
                         dca_positions[stock] = {
@@ -270,6 +335,7 @@ class ExecutionLayer:
                         }
                         capital = floor2(capital - stock_allocation)  # Counts all money as gone in the first day: Avoids investing future DCA money on other buys
                         current_positions += 1
+                        entries_today += 1
                         print(f"Started DCA for {stock}: Bought 1/{dca_tranches} on {date_str} at {entry_price:,.2f}. Buying 5 {dca_daily_allocation}$ tranches. Confidence: {conf:,.2f}")
                     
                 # Selling loop (Second - sell at Close)
@@ -279,7 +345,7 @@ class ExecutionLayer:
                     conf = confidences[idx]
 
                     # Portfolio logic
-                    if pred == 0  and conf > 0.4 and stock in open_positions:
+                    if pred == 0  and conf >= 0.35 and stock in open_positions:
                         # Calculate P&L
                         position_info = open_positions.pop(stock)
                         
@@ -292,19 +358,12 @@ class ExecutionLayer:
                         cashout = floor2(n_shares * exit_price) # Just for safety
                         capital = floor2(capital + cashout)
                         current_positions -= 1
-
+                        exits_today += 1
                         # Increase allocation after a sell
                         print(f"Closed {stock}: Bought on {date_buy} at {price_buy:,.2f}, sold on {date_str} at {exit_price:,.2f}. Current capital: {capital:,.2f}")
 
                 # Just for debugging
-                held_stocks = 0
-                for idx, (_, row) in enumerate(date_data.iterrows()):
-                    stock = row['Stock']
-                    pred = predictions[idx]
-
-                    if pred >= 1 and stock in open_positions:
-                        held_stocks += 1
-                held_stocks += len(dca_positions)
+                held_stocks = len(open_positions) + len(dca_positions)
                 print(f"Held {held_stocks} stocks (pending DCA + fully bought).")
             
             position_value = sum(
@@ -325,7 +384,8 @@ class ExecutionLayer:
             )
 
             portfolio.append(capital + position_value + dca_value + dca_reserved)
-
+            daily_entries.append(entries_today)
+            daily_exits.append(exits_today)
 
             # Inside the date loop, replace calculate_sp_value:
             normalized_prices = []
@@ -390,5 +450,6 @@ class ExecutionLayer:
         fig.savefig('Data/portfolio_vs_s&p500.png')
         plt.show()
         plt.close(fig)
-
+        plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices)
+        
         return capital
