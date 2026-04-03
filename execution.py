@@ -85,20 +85,31 @@ def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices
 
 
 class ExecutionLayer:
-    def print_feature_importances(ensemble, X_val, y_val):
-        result = permutation_importance(
-            ensemble, X_val, y_val,   # use a held-out validation set
-            n_repeats=10,
+    def print_feature_importances(model, X_val, y_val, n_repeats=10):
+        r = permutation_importance(
+            model,
+            X_val,
+            y_val,
+            n_repeats=n_repeats,
             random_state=42,
             n_jobs=-1
         )
 
-        # Sort by importance
-        feature_names = X_val.columns if hasattr(X_val, 'columns') else [f'f{i}' for i in range(X.shape[1])]
-        sorted_idx = result.importances_mean.argsort()[::-1]
+        # Get feature names safely
+        if hasattr(X_val, "columns"):
+            feature_names = list(X_val.columns)
+        else:
+            feature_names = [f"f{i}" for i in range(X_val.shape[1])]
+
+        # Sort features by importance (descending)
+        sorted_idx = r.importances_mean.argsort()[::-1]
 
         for i in sorted_idx:
-            print(f"{feature_names[i]}: {result.importances_mean[i]:.4f} ± {result.importances_std[i]:.4f}")
+            print(
+                f"{feature_names[i]:<15}"
+                f"{r.importances_mean[i]:.4f}"
+                f" ± {r.importances_std[i]:.4f}"
+            )
 
     def grid_search_dca_params(X_with_metadata, param_grid=None):
         if param_grid is None:
@@ -219,6 +230,23 @@ class ExecutionLayer:
         unique_dates = sorted(df_filtered['Date'].unique())
         print(f"Simulation period: {unique_dates[0].date()} to {unique_dates[-1].date()}")
 
+        def portfolio_value():
+            pv = sum(
+                open_positions[s]["Shares"] * date_data[date_data["Stock"] == s].iloc[0]["Close"]
+                for s in open_positions
+                if not date_data[date_data["Stock"] == s].empty
+            )
+            dv = sum(
+                dca_info["filled_shares"] * date_data[date_data["Stock"] == s].iloc[0]["Close"]
+                for s, dca_info in dca_positions.items()
+                if not date_data[date_data["Stock"] == s].empty
+            )
+            dr = sum(
+                dca_info["pending_days"] * dca_info["daily_investment"]
+                for dca_info in dca_positions.values()
+            )
+            return floor2(capital + pv + dv + dr)
+
         for date in unique_dates:
             entries_today = 0
             exits_today   = 0
@@ -238,7 +266,7 @@ class ExecutionLayer:
                 predictions, confidences = ensemble.predict_with_confidence(X_pred)
 
                 print(f"\nDate: {date_str}")
-                print(f"Predictions distribution: 0(Sell): {sum(predictions==0)}, 1(Hold): {sum(predictions==1)}, 2(Buy): {sum(predictions==2)}")
+                print(f"Predictions distribution: 0(Down): {sum(predictions==0)}, 1(Up): {sum(predictions==1)}")
                 
                 if current_positions >= MAX_CONCURRENT_POSITIONS:
                     stock_allocation = 0
@@ -302,7 +330,7 @@ class ExecutionLayer:
                             stop_loss_cooldown[stock] = date
 
                             # Increase allocation after a sell
-                            print(f"{stock} TRIGGERED STOP LOSS ({STOP_LOSS_VALUE * 100}%)!!!!: Bought at {price_buy:,.2f}, sold at {open_price:,.2f}. Current capital: {capital:,.2f}")
+                            print(f"{stock} TRIGGERED STOP LOSS ({STOP_LOSS_VALUE * 100}%)!!!!: Bought at {price_buy:,.2f}, sold at {open_price:,.2f}. Portfolio: {portfolio_value():,.2f}")
                 """
 
                 # 2 loops: one for sells and one for buys (for better debugging)
@@ -315,7 +343,7 @@ class ExecutionLayer:
                     dca_tranches = calculate_tranches_no(conf, dca_params["conf_low"], dca_params["conf_high"], dca_params["tranches_low"], dca_params["tranches_mid"], dca_params["tranches_high"])
                     dca_daily_allocation = floor2(stock_allocation / dca_tranches)
 
-                    if pred == 2 and conf >= 0.35 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < MAX_CONCURRENT_POSITIONS):
+                    if pred == 1 and conf >= 0.55 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < MAX_CONCURRENT_POSITIONS):
                         """
                         if stock in stop_loss_cooldown:
                             days_in_cooldown = (date - stop_loss_cooldown[stock]).days
@@ -336,7 +364,7 @@ class ExecutionLayer:
                         capital = floor2(capital - stock_allocation)  # Counts all money as gone in the first day: Avoids investing future DCA money on other buys
                         current_positions += 1
                         entries_today += 1
-                        print(f"Started DCA for {stock}: Bought 1/{dca_tranches} on {date_str} at {entry_price:,.2f}. Buying 5 {dca_daily_allocation}$ tranches. Confidence: {conf:,.2f}")
+                        print(f"Started DCA for {stock}: Bought 1/{dca_tranches} on {date_str} at {entry_price:,.2f}. Buying {dca_tranches}x {dca_daily_allocation}$ tranches. Confidence: {conf:,.2f}")
                     
                 # Selling loop (Second - sell at Close)
                 for idx, (_, row) in enumerate(date_data.iterrows()):
@@ -345,7 +373,7 @@ class ExecutionLayer:
                     conf = confidences[idx]
 
                     # Portfolio logic
-                    if pred == 0  and conf >= 0.35 and stock in open_positions:
+                    if pred == 0  and conf >= 0.55 and stock in open_positions:
                         # Calculate P&L
                         position_info = open_positions.pop(stock)
                         
@@ -360,7 +388,7 @@ class ExecutionLayer:
                         current_positions -= 1
                         exits_today += 1
                         # Increase allocation after a sell
-                        print(f"Closed {stock}: Bought on {date_buy} at {price_buy:,.2f}, sold on {date_str} at {exit_price:,.2f}. Current capital: {capital:,.2f}")
+                        print(f"Closed {stock}: Bought on {date_buy} at {price_buy:,.2f}, sold on {date_str} at {exit_price:,.2f}. Portfolio: {portfolio_value():,.2f}")
 
                 # Just for debugging
                 held_stocks = len(open_positions) + len(dca_positions)
@@ -422,7 +450,7 @@ class ExecutionLayer:
                         # Money for tranches is pre-allocated after first tranche - refund it in the final day
                         unspent = dca_info["pending_days"] * dca_info["daily_investment"]
                         capital = floor2(capital + unspent)
-                        print(f"Closed DCA {stock} on closing day: Sold at {exit_price:,.2f}. Current capital: {capital:,.2f}")
+                        print(f"Closed DCA {stock} on closing day: Sold at {exit_price:,.2f}. Portfolio: {portfolio_value():,.2f}")
             except Exception as e:
                 print(f"Error on DCA stock {stock}: {e}")
 
@@ -439,9 +467,14 @@ class ExecutionLayer:
 
                 cashout = floor2(n_shares * exit_price)
                 capital = floor2(capital + cashout)
-                print(f"Closed {stock} on closing day: Bought on {date_buy} at {price_buy:,.2f}, sold on {last_date_str} at {exit_price:,.2f}. Current capital: {capital:,.2f}")
+                print(f"Closed {stock} on closing day: Bought on {date_buy} at {price_buy:,.2f}, sold on {last_date_str} at {exit_price:,.2f}. Portfolio: {portfolio_value():,.2f}")
             except Exception as e:
                 print(f"Error on DCA stock {stock}: {e}")
+
+
+        print(f"\n--- Final reconciliation ---")
+        print(f"Last portfolio snapshot (end of last day): {portfolio[-1]:,.2f}")
+        print(f"Capital after closing all positions:        {capital:,.2f}")
 
         fig, ax = plt.subplots()
         ax.plot(unique_dates, portfolio, label="Portfolio")

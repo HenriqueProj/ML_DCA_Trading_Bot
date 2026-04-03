@@ -47,10 +47,10 @@ class Ensemble():
             )
         )
         xgb_model = xgb.XGBClassifier(
-            objective='multi:softprob', 
-            eval_metric='mlogloss', 
+            objective='binary:logistic',   # was multi:softprob
+            eval_metric='logloss',         # was mlogloss
             random_state=42,
-            num_class=3,
+            #num_class=3,
 
             # PERFORMANCE
             tree_method='hist',
@@ -128,66 +128,59 @@ class Ensemble():
         accuracy = accuracy_score(y_test, y_pred)
         return accuracy
     
-    @staticmethod
-    def objective_rf(trial, X_train, y_train, X_val, y_val):
-        params = {
-            # From your defaults
-            'random_state': 42,
-            'max_depth': trial.suggest_int('max_depth', 3, 15),
-            # Expanding on your defaults
-            'n_estimators': trial.suggest_int('n_estimators', 100, 500),
-            'min_samples_split': trial.suggest_int('min_samples_split', 2, 20),
-            'min_samples_leaf': trial.suggest_int('min_samples_leaf', 1, 10),
-            'max_features': trial.suggest_categorical('max_features', ['sqrt', 'log2', 0.5]),
-            'class_weight': trial.suggest_categorical('class_weight', [None, 'balanced']),
-        }
-        model = RandomForestClassifier(**params)
-        model.fit(X_train, y_train)
-        return f1_score(y_val, model.predict(X_val), average='weighted')
-    
+@staticmethod
+def objective_rf(trial, X_train, y_train, X_val, y_val):
+    params = {
+        'random_state': 42,
+        'max_depth': trial.suggest_int('max_depth', 3, 15),
+        'n_estimators': trial.suggest_int('n_estimators', 100, 500),
+        'min_samples_split': trial.suggest_int('min_samples_split', 2, 20),
+        'min_samples_leaf': trial.suggest_int('min_samples_leaf', 1, 10),
+        'max_features': trial.suggest_categorical('max_features', ['sqrt', 'log2', 0.5]),
+        'class_weight': trial.suggest_categorical('class_weight', [None, 'balanced']),
+    }
+    model = RandomForestClassifier(**params)
+    model.fit(X_train, y_train)
+    return f1_score(y_val, model.predict(X_val), average='binary')  # was 'weighted'
 
-    @staticmethod
-    def objective_xgb(trial, X_train, y_train, X_val, y_val):
-        params = {
-            # From your defaults
-            'objective': 'multi:softprob',
-            'eval_metric': 'mlogloss',
-            'num_class': 3,
-            'tree_method': 'hist',
-            'device': 'cuda',
-            'random_state': 42,
-            # Expanding on your defaults
-            'eta': trial.suggest_float('eta', 0.001, 0.3, log=True),
-            'max_depth': trial.suggest_int('max_depth', 3, 10),
-            'subsample': trial.suggest_float('subsample', 0.6, 1.0),
-            'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0),
-            'min_child_weight': trial.suggest_int('min_child_weight', 1, 10),
-            'alpha': trial.suggest_float('reg_alpha', 1e-8, 1.0, log=True),   # L1
-            'lambda': trial.suggest_float('reg_lambda', 1e-8, 1.0, log=True), # L2
-        }
-        model = xgb.XGBClassifier(**params)
-        model.fit(X_train, y_train)
-        return f1_score(y_val, model.predict(X_val), average='weighted')
-    
-    @staticmethod
-    def objective_svm(trial, X_train, y_train, X_val, y_val):
-        params = {
-            # From your defaults
-            'kernel': 'rbf',
-            'probability': True,
-            'random_state': 42,
-            'cache_size': 1000,
-            # Expanding on your defaults
-            'C': trial.suggest_float('C', 1e-3, 100, log=True),        # regularisation strength
-            'gamma': trial.suggest_categorical('gamma', ['scale', 'auto']),
-            'max_iter': trial.suggest_int('max_iter', 1000, 7500),
-        }
-        model = make_pipeline(
-            StandardScaler(),
-            svm.SVC(**params)
-        )
-        model.fit(X_train, y_train)
-        return f1_score(y_val, model.predict(X_val), average='weighted')
+@staticmethod
+def objective_xgb(trial, X_train, y_train, X_val, y_val):
+    params = {
+        'objective': 'binary:logistic',  # was multi:softprob
+        'eval_metric': 'logloss',        # was mlogloss
+        # num_class removed
+        'tree_method': 'hist',
+        'device': 'cuda',
+        'random_state': 42,
+        'eta': trial.suggest_float('eta', 0.001, 0.3, log=True),
+        'max_depth': trial.suggest_int('max_depth', 3, 10),
+        'subsample': trial.suggest_float('subsample', 0.6, 1.0),
+        'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0),
+        'min_child_weight': trial.suggest_int('min_child_weight', 1, 10),
+        'alpha': trial.suggest_float('reg_alpha', 1e-8, 1.0, log=True),
+        'lambda': trial.suggest_float('reg_lambda', 1e-8, 1.0, log=True),
+    }
+    model = xgb.XGBClassifier(**params)
+    model.fit(X_train, y_train)
+    return f1_score(y_val, model.predict(X_val), average='binary')  # was 'weighted'
+
+
+
+
+@staticmethod
+def objective_svm(trial, X_train, y_train, X_val, y_val):
+    params = {
+        'kernel': 'rbf',
+        'probability': True,
+        'random_state': 42,
+        'cache_size': 1000,
+        'C': trial.suggest_float('C', 1e-3, 100, log=True),
+        'gamma': trial.suggest_categorical('gamma', ['scale', 'auto']),
+        'max_iter': trial.suggest_int('max_iter', 1000, 7500),
+    }
+    model = make_pipeline(StandardScaler(), svm.SVC(**params))
+    model.fit(X_train, y_train)
+    return f1_score(y_val, model.predict(X_val), average='binary')  # was 'weighted'
 
     def tune(self, X_train, y_train, X_val, y_val, n_trials=20, models=['xgb','svm','rf']):
         results = {}

@@ -352,22 +352,11 @@ class DataLayer:
 
         # Multi class problem:
         # Use rolling percentiles to ensure balanced signals
-        window = 60
         future_returns = df.groupby('Stock')['Close'].transform(
             lambda x: x.pct_change().shift(-5)
         )
 
-        past_returns = df.groupby('Stock')['Close'].pct_change()
-        q70 = past_returns.groupby(df['Stock']).transform(
-            lambda s: s.rolling(window, min_periods=1).quantile(0.7)
-        )
-        q30 = past_returns.groupby(df['Stock']).transform(
-            lambda s: s.rolling(window, min_periods=1).quantile(0.3)
-        )
-
-        df['Target'] = 1
-        df.loc[future_returns > q70, 'Target'] = 2
-        df.loc[future_returns < q30, 'Target'] = 0
+        df['Target'] = (future_returns > 0).astype(int)
 
         feature_columns = [
             # Price-based
