@@ -198,7 +198,7 @@ class DataLayer:
         df = df.copy()
         # ============= TREND INDICATORS =============
         # Simple Moving Averages
-        #df['SMA_10'] = ta.sma(df['Close'], length=10)
+        df['SMA_10'] = ta.sma(df['Close'], length=10)
         df['SMA_20'] = ta.sma(df['Close'], length=20)
         df['SMA_50'] = ta.sma(df['Close'], length=50)
         
@@ -208,8 +208,8 @@ class DataLayer:
         df['EMA_20'] = ta.ema(df['Close'], length=20)
         
         # Moving Average Crossovers (features)
-        #df['SMA_20_50_ratio'] = df['SMA_20'] / df['SMA_50']  # Golden/Death cross indicator
-        #df['EMA_12_26_ratio'] = df['EMA_12'] / df['EMA_26']  # MACD without smoothing
+        df['SMA_20_50_ratio'] = df['SMA_20'] / df['SMA_50']  # Golden/Death cross indicator
+        df['EMA_12_26_ratio'] = df['EMA_12'] / df['EMA_26']  # MACD without smoothing
         
         # ============= MOMENTUM INDICATORS =============
         # RSI
@@ -227,7 +227,7 @@ class DataLayer:
         
         # Additional MACD features
         df['MACD_histogram'] = df['MACDh_12_26_9']
-        #df['MACD_signal_diff'] = df['MACD_12_26_9'] - df['MACDs_12_26_9']
+        df['MACD_signal_diff'] = df['MACD_12_26_9'] - df['MACDs_12_26_9']
         df['MACD_histogram_change'] = df['MACDh_12_26_9'].diff()
         
         # ============= VOLATILITY INDICATORS =============
@@ -244,7 +244,7 @@ class DataLayer:
         df['ATR_7'] = ta.atr(df['High'], df['Low'], df['Close'], length=7)
         
         # Normalized ATR (volatility relative to price)
-        #df['ATR_percent'] = df['ATR_14'] / df['Close'] * 100
+        df['ATR_percent'] = df['ATR_14'] / df['Close'] * 100
         
         # ============= VOLUME INDICATORS =============
         # On-Balance Volume (OBV)
@@ -253,19 +253,19 @@ class DataLayer:
         df['OBV_ratio'] = df['OBV'] / df['OBV_EMA']  # OBV momentum
         
         # Volume indicators
-        #df['Volume_SMA'] = ta.sma(df['Volume'], length=20)
-        #df['Volume_ratio'] = df['Volume'] / df['Volume_SMA']  # Volume relative to average
-        #df['Volume_ROC'] = df['Volume'].pct_change(periods=5)  # Volume rate of change
+        df['Volume_SMA'] = ta.sma(df['Volume'], length=20)
+        df['Volume_ratio'] = df['Volume'] / df['Volume_SMA']  # Volume relative to average
+        df['Volume_ROC'] = df['Volume'].pct_change(periods=5)  # Volume rate of change
         
         # ============= DMI (Directional Movement Index) =============
         # DMI components
         #dmi = ta.dm(df['High'], df['Low'], df['Close'], length=14)  # Adds DMP_14, DMN_14
-        dmi = ta.dm(df['High'], df['Low'], length=14)  # Adds DMP_14, DMN_14
-        df = pd.concat([df, dmi], axis=1)
+        #dmi = ta.dm(df['High'], df['Low'], length=14)  # Adds DMP_14, DMN_14
+        #df = pd.concat([df, dmi], axis=1)
         
         # ADX (Average Directional Index)
-        #adx = ta.adx(df['High'], df['Low'], df['Close'], length=14)
-        #df = pd.concat([df, adx], axis=1)  # Adds ADX_14, DMP_14, DMN_14
+        adx = ta.adx(df['High'], df['Low'], df['Close'], length=14)
+        df = pd.concat([df, adx], axis=1)  # Adds ADX_14, DMP_14, DMN_14
         
         # DMI features
         df['DMI_diff'] = df['DMP_14'] - df['DMN_14']  # Directional difference
@@ -276,7 +276,7 @@ class DataLayer:
         # Returns and volatility
         # Create features
         df['Returns'] = df['Close'].pct_change()            # Daily returns
-        #df['Volume_Change'] = df['Volume'].pct_change()     # Volume change
+        df['Volume_Change'] = df['Volume'].pct_change()     # Volume change
         df['High-Low'] = df['High'] - df['Low']             # Daily range
         df['Close-Open'] = df['Close'] - df['Open']         # Daily change
 
@@ -371,34 +371,34 @@ class DataLayer:
 
         feature_columns = [
             # Price-based
-            'Returns', 'High-Low', 'Close-Open',
-            
+            'Returns', 'Volume_Change', 'High-Low', 'Close-Open',  # + Volume_Change
+
             # Moving Averages
             'SMA_20', 'SMA_50',
             'EMA_12', 'EMA_20', 'EMA_26',
-            #'SMA_20_50_ratio', 'EMA_12_26_ratio',
-            
+            'SMA_20_50_ratio', 'EMA_12_26_ratio',
+
             # Momentum
             'RSI_14', 'RSI_7',
             'STOCHk_14_3_3', 'STOCHd_14_3_3',
-            #'Williams_%R',
-            
+            # removed: Williams_%R (never generated)
+
             # MACD
             'MACD_12_26_9', 'MACDs_12_26_9', 'MACDh_12_26_9',
-            'MACD_histogram_change',
-            
+            'MACD_signal_diff', 'MACD_histogram_change',  # + MACD_signal_diff
+
             # Volatility
-            'ATR_14', 'ATR_7',
+            'ATR_14', 'ATR_7', 'ATR_percent',  # + ATR_percent
             'BB_position', 'BB_width',
-            'BBP_20_2.0_2.0',  # Bollinger Band %B
-            
+            'BBP_20_2.0_2.0',
+
             # Volume
             'OBV', 'OBV_ratio',
-            #'Volume_ratio', 'Volume_ROC',
-            #'Volume_price_trend', 'OBV_price_trend',
-            
+            'Volume_ratio', 'Volume_ROC',
+            # removed: Volume_price_trend, OBV_price_trend (never generated)
+
             # DMI/ADX
-            #'ADX_14', 'DMP_14', 'DMN_14',
+            'ADX_14', 'DMP_14', 'DMN_14',
             'DMI_diff', 'DMI_strength'
         ]
 

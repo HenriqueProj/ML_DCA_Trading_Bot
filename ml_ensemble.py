@@ -38,7 +38,7 @@ class Ensemble():
                 max_iter=5000,          # stop earlier
                 
                 #Tuned
-                C=7.5,
+                #C=7.5,
 
                 #verbose=2,
                 # PERFORMANCE
