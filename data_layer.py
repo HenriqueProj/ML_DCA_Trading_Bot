@@ -129,6 +129,57 @@ class DataLayer:
         return splits
 
 
+    def split_data_kfold(X, y, X_with_metadata, fold: int, k: int = 5, random_state=42):
+        assert 1 <= fold <= k, f"fold must be between 1 and {k}"
+
+        if not X_with_metadata.index.equals(y.index):
+            X_with_metadata = X_with_metadata.reset_index(drop=True)
+            y = y.reset_index(drop=True)
+
+        data = pd.concat([X_with_metadata, y], axis=1)
+
+        unique_dates = np.array(sorted(data['Date'].unique()))
+        total_dates = len(unique_dates)
+
+        fold_size = total_dates / k
+        test_start_idx = int((fold - 1) * fold_size)
+        test_end_idx   = int(fold * fold_size)
+
+        test_start_date = unique_dates[test_start_idx]
+        test_end_date   = unique_dates[test_end_idx - 1]
+
+        test_data  = data[(data['Date'] >= test_start_date) & (data['Date'] <= test_end_date)]
+        train_data = data[data['Date'] < test_start_date]
+
+        feature_columns  = X.columns.tolist()
+        metadata_columns = ['Stock', 'Date', 'Open', 'Close']
+        all_columns      = metadata_columns + feature_columns
+
+        def make_split(df):
+            return {
+                'X':               df[feature_columns].reset_index(drop=True),
+                'y':               df['Target'].reset_index(drop=True).astype(int),
+                'X_with_metadata': df[all_columns].reset_index(drop=True)
+            }
+
+        splits = {
+            'train': make_split(train_data),
+            'test':  make_split(test_data),
+        }
+
+        print(f"\n=== Fold {fold}/{k} — Date ranges ===")
+        for split_name, df in [('train', train_data), ('test', test_data)]:
+            print(f"  {split_name:6s}: {df['Date'].min()} → {df['Date'].max()}  "
+                f"({len(splits[split_name]['X'])} samples, "
+                f"{len(splits[split_name]['X'])/len(data)*100:.1f}%)")
+
+        print("\n  Class distribution:")
+        for split_name in ['train', 'test']:
+            dist = splits[split_name]['y'].value_counts(normalize=True).sort_index().to_dict()
+            print(f"    {split_name.capitalize()}: { {k: f'{v:.1%}' for k, v in dist.items()} }")
+
+        return splits
+    
     def save_splits_to_csv(splits, base_path="Data/LoadedData/"):
         """Save train/test splits to CSV files"""
         

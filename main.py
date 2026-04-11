@@ -13,14 +13,15 @@ def full_diagnostic(model, splits):
     X_test  = splits['test']['X']
     y_test  = splits['test']['y']
 
-    train_acc = accuracy_score(y_train, model.predict(X_train))
+    #train_acc = accuracy_score(y_train, model.predict(X_train))
     test_acc  = accuracy_score(y_test,  model.predict(X_test))
-    print("=" * 50)
-    print(f"  Train accuracy : {train_acc:.4f}  ({train_acc*100:.1f}%)")
-    print(f"  Test  accuracy : {test_acc:.4f}  ({test_acc*100:.1f}%)")
-    print(f"  Gap            : {(train_acc - test_acc)*100:.1f} pp")
-    print("=" * 50)
 
+    print("=" * 50)
+    #print(f"  Train accuracy : {train_acc:.4f}  ({train_acc*100:.1f}%)")
+    print(f"  Test  accuracy : {test_acc:.4f}  ({test_acc*100:.1f}%)")
+    #print(f"  Gap            : {(train_acc - test_acc)*100:.1f} pp")
+    print("=" * 50)
+    """
     print("\n── Test classification report ──")
     print(classification_report(y_test, model.predict(X_test),
                                  target_names=['Down (0)', 'Up (1)']))  # was 3 classes
@@ -84,6 +85,24 @@ def full_diagnostic(model, splits):
         'train_conf_mean': train_conf.mean(),
         'test_conf_mean': test_conf.mean(),
     }
+    """
+
+def simulate_portfolio_walk_forward():
+    X, y, X_with_metadata = DataLayer.load_data_csvs()
+
+    # 2 Because first split has no training 
+    for fold in range(2, 6):
+        current_split = DataLayer.split_data_kfold(X, y, X_with_metadata, fold=fold, k=5) 
+
+        model_file = f'Data/Tests/fold_{fold}/ensemble_fold_{fold}.joblib'
+        Ensemble(
+            X=current_split['train']['X'],
+            y=current_split['train']['y'],
+            file=model_file
+        )
+
+        ExecutionLayer.simulate_portfolio(current_split['test']['X_with_metadata'], file=model_file, plots_dir=f'Data/Tests/fold_{fold}')
+
 
 def main():
     # TODO: REVER TRAINING E DATASETS USADOS
@@ -91,7 +110,7 @@ def main():
     print("\nLoading and preparing data...")
     
     # If data is already loaded, put False
-    load_data = False
+    load_data = True
     
     if load_data:
         # When create_splits=True, it returns splits dictionary
@@ -121,13 +140,13 @@ def main():
     # Predictions
     print("Executing!")
     X_with_metadata = splits['test']['X_with_metadata']
-    ExecutionLayer.simulate_portfolio(X_with_metadata)
+    #ExecutionLayer.simulate_portfolio(X_with_metadata)
+    simulate_portfolio_walk_forward()
 
-    X_validation = splits['validation']['X']
-    y_validation = splits['validation']['y']
+    #X_validation = splits['validation']['X']
+    #y_validation = splits['validation']['y']
     #ExecutionLayer.print_feature_importances(Ensemble(), X_val=X_validation, y_val=y_validation)
-    results = full_diagnostic(Ensemble(), splits)
-    
+    #results = full_diagnostic(Ensemble(), splits)
     # Tune hyperparameters
     #results = Ensemble(tune=True).tune(splits['train']['X'], splits['train']['y'], X_validation, y_validation, n_trials=30)
     # Do grid search, then evaluate results

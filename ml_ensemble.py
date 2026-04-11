@@ -12,16 +12,17 @@ import pandas as pd
 import numpy as np
 import joblib
 import optuna
+import os
 
 class Ensemble():
-    def __init__(self, X=None, y=None, tune=False):
+    def __init__(self, X=None, y=None, tune=False, file='ensemble.joblib'):
         if tune:
             return
         # If X and y were passed to the constructor, train model. Else, load pretrained model from file
         if X is not None and y is not None:
-            self.ensemble = self.create_train_model(X,y)
+            self.ensemble = self.create_train_model(X,y, file=file)
         else:
-            self.ensemble = self.load_model()
+            self.ensemble = self.load_model(file)
 
 
     def create_train_model(self, X,y, file='ensemble.joblib'):
@@ -78,11 +79,13 @@ class Ensemble():
             #n_jobs=-1
         )
         ensemble.fit(X, y)
+
+        os.makedirs(os.path.dirname(file), exist_ok=True)
         joblib.dump(ensemble, file)
 
         return ensemble
 
-    def load_model(self, file='ensemble.joblib'):
+    def load_model(self, file):
         return joblib.load(file)
 
     def fit(self,X,y):
