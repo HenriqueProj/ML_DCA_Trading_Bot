@@ -104,59 +104,75 @@ def simulate_portfolio_walk_forward():
         ExecutionLayer.simulate_portfolio(current_split['test']['X_with_metadata'], file=model_file, plots_dir=f'Data/Tests/fold_{fold}')
 
 
-def main():
-    # TODO: REVER TRAINING E DATASETS USADOS
-    # Load and prepare data
-    print("\nLoading and preparing data...")
-    
-    # If data is already loaded, put False
-    load_data = True
-    
-    if load_data:
-        # When create_splits=True, it returns splits dictionary
-        result = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True)
-        if isinstance(result, dict) and 'train' in result and 'test' in result:
-            splits = result
-        else:
-            print("Error in saved data format!")
-            return
-    else:
-        splits = DataLayer.load_splits_from_csv()
-
-    # CHANGE IF MODEL IS NOT PRETRAINED
-    pretrained = True 
-
-    if not pretrained:
-        # Trains and serializes model
-        print("\n=== Training Model ===")
-        print(f"Training on {len(splits['train']['X'])} samples")
-        print(f"Testing on {len(splits['test']['X'])} samples")
+def run(mode: str):
+    """
+    Choose what to run by passing a mode string:
+ 
+        "train"          - load fresh data, train, simulate, diagnostic
+        "predict"        - load saved splits + pretrained model, simulate, diagnostic
+        "walk_forward"   - k-fold walk-forward portfolio simulation
+        "grid_search"    - grid search DCA params, then simulate with best params
+        "tune"           - Optuna hyper-parameter tuning
+        "importances"    - print feature importances
+    """
+ 
+    if mode == "train":
+        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True)
 
         Ensemble(
             X=splits['train']['X'],
             y=splits['train']['y'],
         )
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"])
+        full_diagnostic(Ensemble(), splits)
+ 
+    elif mode == "predict":
+        splits = DataLayer.load_splits_from_csv()
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"])
+        # full_diagnostic(Ensemble(), splits)
 
-    # Predictions
-    print("Executing!")
-    X_with_metadata = splits['test']['X_with_metadata']
-    #ExecutionLayer.simulate_portfolio(X_with_metadata)
-    simulate_portfolio_walk_forward()
-
-    #X_validation = splits['validation']['X']
-    #y_validation = splits['validation']['y']
-    #ExecutionLayer.print_feature_importances(Ensemble(), X_val=X_validation, y_val=y_validation)
-    #results = full_diagnostic(Ensemble(), splits)
-    # Tune hyperparameters
-    #results = Ensemble(tune=True).tune(splits['train']['X'], splits['train']['y'], X_validation, y_validation, n_trials=30)
-    # Do grid search, then evaluate results
-    #best_params, search_results = ExecutionLayer.grid_search_dca_params(splits['test']['X_with_metadata'])
-    #ExecutionLayer.simulate_portfolio(
-    #    X_with_metadata,
-    #    dca_params=best_params
-    #)
-
-
-
+    elif mode == "walk_forward":
+        simulate_portfolio_walk_forward()
+ 
+    elif mode == "grid_search":
+        splits = DataLayer.load_splits_from_csv()
+        best_params, _ = ExecutionLayer.grid_search_dca_params(splits["test"]["X_with_metadata"])
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], dca_params=best_params)
+ 
+    elif mode == "tune":
+        n_trials = 30   # ← change number of trials here
+        splits = DataLayer.load_splits_from_csv()
+        Ensemble(tune=True).tune(
+            splits["train"]["X"], splits["train"]["y"],
+            splits["validation"]["X"], splits["validation"]["y"],
+            n_trials=n_trials,
+        )
+ 
+    elif mode == "importances":
+        splits = DataLayer.load_splits_from_csv()
+        ExecutionLayer.print_feature_importances(
+            Ensemble(),
+            X_val=splits["validation"]["X"],
+            y_val=splits["validation"]["y"],
+        )
+ 
+    else:
+        raise ValueError(
+            f"Unknown mode '{mode}'. "
+            f"Valid options: train | predict | walk_forward | grid_search | tune | importances"
+        )
+    
+# ──────────────────────────────────────────────
+#  Entry point  ← change the string here
+# ──────────────────────────────────────────────
+"""
+Choose what to run by passing a mode string:
+    "train"          - load fresh data, train, simulate, diagnostic
+    "predict"        - load saved splits + pretrained model, simulate, diagnostic
+    "walk_forward"   - k-fold walk-forward portfolio simulation
+    "grid_search"    - grid search DCA params, then simulate with best params
+    "tune"           - Optuna hyper-parameter tuning
+    "importances"    - print feature importances
+"""
 if __name__ == "__main__":
-	main()
+    run("train")

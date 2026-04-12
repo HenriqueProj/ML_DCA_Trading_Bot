@@ -80,7 +80,6 @@ def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices
  
     fig.tight_layout()
     fig.savefig(save_path, dpi=150)
-    plt.show()
     plt.close(fig)
     print(f"Saved → {save_path}")
 
@@ -485,7 +484,6 @@ class ExecutionLayer:
         ax.plot(unique_dates, sp_prices, label="S&P")
         ax.legend()
         fig.savefig(f'{plots_dir}/portfolio_vs_sp500.png')
-        plt.show()
         plt.close(fig)
         plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices,
                                  save_path=f'{plots_dir}/entries_exits_vs_sp.png')

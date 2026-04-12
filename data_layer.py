@@ -43,7 +43,29 @@ class DataLayer:
                 
                 # Add date column if not already datetime
                 df['Date'] = pd.to_datetime(df['Date'])
+
+
+                # --- FIX: drop rows where price jumps by >10x from rolling median ---
+                total_rows = len(df)
                 
+                df = df.sort_values('Date').reset_index(drop=True)
+                rolling_median = df['Close'].rolling(window=20, min_periods=3, center=True).median()
+                price_ratio = df['Close'] / rolling_median
+                bad_rows = (price_ratio >= 10) | (price_ratio <= 0.1)
+                
+                if bad_rows.any():
+                    print(f"WARNING: {stock_symbol} — dropping {bad_rows.sum()} rows "
+                        f"with implausible prices (ratio vs rolling median: "
+                        f"{price_ratio[bad_rows].values})")
+                    df = df[~bad_rows]
+                
+                kept_rows = len(df)
+                dropped   = total_rows - kept_rows
+                drop_pct  = round(dropped / total_rows * 100, 1) if total_rows > 0 else 0.0
+
+                print(f"Dropped abnormal rows: {drop_pct}%")
+                # --- END FIX ---
+
                 # Append to main dataframe
                 all_stocks_df = pd.concat([all_stocks_df, df], ignore_index=True)
                 
@@ -328,8 +350,8 @@ class DataLayer:
         # Create features
         df['Returns'] = df['Close'].pct_change()            # Daily returns
         df['Volume_Change'] = df['Volume'].pct_change()     # Volume change
-        df['High-Low'] = df['High'] - df['Low']             # Daily range
-        df['Close-Open'] = df['Close'] - df['Open']         # Daily change
+        df['High-Low'] = (df['High'] - df['Low']) / df['Close']           # Daily range, normalized
+        df['Close-Open'] = (df['Close'] - df['Open']) / df['Open']        # Daily change, normalized
 
         
         return df
