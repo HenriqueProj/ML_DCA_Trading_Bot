@@ -22,7 +22,9 @@ class DataLayer:
         # Get all stock files
         stock_files = os.listdir(dataset_path)
         print(f"Found {len(stock_files)} stock files")
-        
+        total_rows = 0
+        kept_rows = 0
+
         # Load 1000 files
         for i, stock_file in enumerate(stock_files):                
             file_path = os.path.join(dataset_path, stock_file)
@@ -37,6 +39,7 @@ class DataLayer:
                 
                 # Load the stock data
                 df = pd.read_csv(file_path)
+                total_rows += len(df)
                 
                 # Add stock identifier column
                 df['Stock'] = stock_symbol
@@ -46,24 +49,28 @@ class DataLayer:
 
 
                 # --- FIX: drop rows where price jumps by >10x from rolling median ---
-                total_rows = len(df)
+                # Check if consecutive rows show large alternating jumps (Bad data present)
+                pct_change = df['Close'].pct_change().abs()
+                # In a mixed series, nearly every row flips between clusters
+                high_flip_rate = (pct_change > 0.5).mean()  # >50% moves per row
+
+                if high_flip_rate > 0.3:  # 30% of rows are large jumps
+                    print(f"WARNING: {stock_symbol} may have interleaved series "
+                        f"(flip rate={high_flip_rate:.1%}) — skipping")
+                    continue
                 
                 df = df.sort_values('Date').reset_index(drop=True)
                 rolling_median = df['Close'].rolling(window=20, min_periods=3, center=True).median()
                 price_ratio = df['Close'] / rolling_median
-                bad_rows = (price_ratio >= 10) | (price_ratio <= 0.1)
+                bad_rows = (price_ratio >= 10) | (price_ratio <= 0.1) | price_ratio.isna()
                 
                 if bad_rows.any():
                     print(f"WARNING: {stock_symbol} — dropping {bad_rows.sum()} rows "
                         f"with implausible prices (ratio vs rolling median: "
-                        f"{price_ratio[bad_rows].values})")
+                        f"{(bad_rows.sum() / len(df)) * 100:.1f}%)")
                     df = df[~bad_rows]
                 
-                kept_rows = len(df)
-                dropped   = total_rows - kept_rows
-                drop_pct  = round(dropped / total_rows * 100, 1) if total_rows > 0 else 0.0
-
-                print(f"Dropped abnormal rows: {drop_pct}%")
+                kept_rows += len(df)
                 # --- END FIX ---
 
                 # Append to main dataframe
@@ -72,6 +79,11 @@ class DataLayer:
             except Exception as e:
                 print(f"Error loading {stock_file}: {e}")
                 continue
+        
+        dropped   = total_rows - kept_rows
+        drop_pct  = round(dropped / total_rows * 100, 1) if total_rows > 0 else 0.0
+        print(f"Rows before cleaning: {total_rows}")
+        print(f"Dropped abnormal rows: {drop_pct}%")
         
         # Sort by stock and date
         all_stocks_df = all_stocks_df.sort_values(['Stock', 'Date'])
@@ -404,11 +416,9 @@ class DataLayer:
         """
         
         df = DataLayer.load_dataset("Data/Prices")
-        
 
         # Filter to S&P 500 constituents per date
         print("Filtering to S&P 500 constituents per date...")
-        print(f"Rows before S&P filter: {len(df)}")
         sp500 = DataLayer.track_sp500_companies()
         filtered_parts = []
 
@@ -417,7 +427,6 @@ class DataLayer:
             filtered_parts.append(group[group['Stock'].isin(members)])
 
         df = pd.concat(filtered_parts, ignore_index=True)
-        print(f"Rows after S&P filter: {len(df)}")
 
 
         df = DataLayer.top_volatility_stocks(df)
@@ -479,6 +488,7 @@ class DataLayer:
         # Clean the data
         print("Cleaning data...")
         df = DataLayer.clean_data(df)
+        print(f"Rows after data cleaning: {len(df)}", flush=True)
 
         metadata = df[['Stock', 'Date', 'Open', 'Close']]
         X = df[feature_columns]

@@ -13,15 +13,15 @@ def full_diagnostic(model, splits):
     X_test  = splits['test']['X']
     y_test  = splits['test']['y']
 
-    #train_acc = accuracy_score(y_train, model.predict(X_train))
+    train_acc = accuracy_score(y_train, model.predict(X_train))
     test_acc  = accuracy_score(y_test,  model.predict(X_test))
 
     print("=" * 50)
-    #print(f"  Train accuracy : {train_acc:.4f}  ({train_acc*100:.1f}%)")
+    print(f"  Train accuracy : {train_acc:.4f}  ({train_acc*100:.1f}%)")
     print(f"  Test  accuracy : {test_acc:.4f}  ({test_acc*100:.1f}%)")
-    #print(f"  Gap            : {(train_acc - test_acc)*100:.1f} pp")
+    print(f"  Gap            : {(train_acc - test_acc)*100:.1f} pp")
     print("=" * 50)
-    """
+    
     print("\n── Test classification report ──")
     print(classification_report(y_test, model.predict(X_test),
                                  target_names=['Down (0)', 'Up (1)']))  # was 3 classes
@@ -58,7 +58,6 @@ def full_diagnostic(model, splits):
 
     plt.tight_layout()
     plt.savefig('Data/confidence_diagnostic.png', dpi=150)
-    plt.show()
 
     # Confusion matrix
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
@@ -71,7 +70,7 @@ def full_diagnostic(model, splits):
         ax.set_title(f'{title} confusion matrix')
     plt.tight_layout()
     plt.savefig('Data/confusion_matrix_diagnostic.png', dpi=150)
-    plt.show()
+
 
     print("\n── Label distribution check ──")
     print("Train:", dict(y_train.value_counts(normalize=True).sort_index().round(3)))
@@ -85,7 +84,7 @@ def full_diagnostic(model, splits):
         'train_conf_mean': train_conf.mean(),
         'test_conf_mean': test_conf.mean(),
     }
-    """
+    
 
 def simulate_portfolio_walk_forward():
     X, y, X_with_metadata = DataLayer.load_data_csvs()
