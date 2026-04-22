@@ -111,6 +111,9 @@ class ExecutionLayer:
                 f" ± {r.importances_std[i]:.4f}"
             )
 
+        print("XGB Debug:\n", model.ensemble.named_estimators_['xgb'].get_booster().get_score(importance_type='gain'))
+
+
     def grid_search_dca_params(X_with_metadata, param_grid=None):
         if param_grid is None:
             param_grid = {
@@ -224,7 +227,7 @@ class ExecutionLayer:
         portfolio = []
         daily_entries = []
         daily_exits   = []
-
+        last_known_prices = {}
         stop_loss_cooldown = {}  # stock -> date of last stop loss
 
         # Sort dates for chronological processing
@@ -233,14 +236,16 @@ class ExecutionLayer:
 
         def portfolio_value():
             pv = sum(
-                open_positions[s]["Shares"] * date_data[date_data["Stock"] == s].iloc[0]["Close"]
+                open_positions[s]["Shares"] * last_known_prices.get(
+                    s, open_positions[s]["Price"]
+                )
                 for s in open_positions
-                if not date_data[date_data["Stock"] == s].empty
             )
             dv = sum(
-                dca_info["filled_shares"] * date_data[date_data["Stock"] == s].iloc[0]["Close"]
+                dca_info["filled_shares"] * last_known_prices.get(
+                    s, dca_info["entry_prices"][-1]
+                )
                 for s, dca_info in dca_positions.items()
-                if not date_data[date_data["Stock"] == s].empty
             )
             dr = sum(
                 dca_info["pending_days"] * dca_info["daily_investment"]
@@ -258,6 +263,9 @@ class ExecutionLayer:
             # Get all stocks for this date
             date_data = df_filtered[df_filtered['Date'] == date]
 
+            for _, row in date_data.iterrows():
+                last_known_prices[row['Stock']] = row['Close']
+
             # Prepare features (exclude non-feature columns)
             feature_cols = [col for col in date_data.columns 
                         if col not in ['Stock', 'Date', 'Open', 'Close']]
@@ -265,8 +273,14 @@ class ExecutionLayer:
             
             if len(X_pred) > 0:
                 # Predict for all stocks on this date at once
-                predictions, confidences = ensemble.predict_with_confidence(X_pred)
-
+                predictions, confidences = ensemble.predict_with_confidence(X_pred, debug=False)
+                threshold = 0.55
+                below = (confidences < threshold).sum()
+                total = len(confidences)
+                print(f"Below {threshold} confidence: {below}/{total} ({below/total*100:.1f}%)")
+                print(f"Above {threshold} confidence: {total-below}/{total} ({(total-below)/total*100:.1f}%)")
+                print(f"Confidence stats: min={confidences.min():.3f}, mean={confidences.mean():.3f}, max={confidences.max():.3f}")
+                
                 print(f"\nDate: {date_str}")
                 print(f"Predictions distribution: 0(Down): {sum(predictions==0)}, 1(Up): {sum(predictions==1)}")
                 
@@ -338,15 +352,21 @@ class ExecutionLayer:
 
                 # 2 loops: one for sells and one for buys (for better debugging)
                 # Buying loop (first, because buy is at Open)
-                for idx, (_, row) in enumerate(date_data.iterrows()):
+                #for idx, (_, row) in enumerate(date_data.iterrows()):
+
+                # Sort by confidence descending so highest-conviction trades get priority
+                # when the position limit (MAX_CONCURRENT_POSITIONS) is tight
+                buy_order = sorted(range(len(date_data)), key=lambda i: confidences[i], reverse=True)
+                for idx in buy_order:
+                    row = date_data.iloc[idx]
                     stock = row['Stock']
-                    pred = predictions[idx]   
+                    pred = predictions[idx]
                     conf = confidences[idx]
 
                     dca_tranches = calculate_tranches_no(conf, dca_params["conf_low"], dca_params["conf_high"], dca_params["tranches_low"], dca_params["tranches_mid"], dca_params["tranches_high"])
                     dca_daily_allocation = floor2(stock_allocation / dca_tranches)
 
-                    if pred == 1 and conf >= 0.56 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < MAX_CONCURRENT_POSITIONS):
+                    if pred == 1 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < MAX_CONCURRENT_POSITIONS):
                         
                         if stock in stop_loss_cooldown:
                             days_in_cooldown = (date - stop_loss_cooldown[stock]).days
@@ -370,13 +390,19 @@ class ExecutionLayer:
                         print(f"Started DCA for {stock}: Bought 1/{dca_tranches} on {date_str} at {entry_price:,.2f}. Buying {dca_tranches}x {dca_daily_allocation}$ tranches. Confidence: {conf:,.2f}")
                     
                 # Selling loop (Second - sell at Close)
-                for idx, (_, row) in enumerate(date_data.iterrows()):
+                #for idx, (_, row) in enumerate(date_data.iterrows()):
+
+                # Sort by confidence descending so highest-conviction trades get priority
+                # when the position limit (MAX_CONCURRENT_POSITIONS) is tight
+                sell_order = sorted(range(len(date_data)), key=lambda i: confidences[i], reverse=True)
+                for idx in sell_order:
+                    row = date_data.iloc[idx]
                     stock = row['Stock']
                     pred = predictions[idx]
                     conf = confidences[idx]
 
                     # Portfolio logic
-                    if pred == 0  and conf >= 0.56 and stock in open_positions:
+                    if pred == 0 and stock in open_positions:
                         # Calculate P&L
                         position_info = open_positions.pop(stock)
                         
@@ -397,17 +423,17 @@ class ExecutionLayer:
                 held_stocks = len(open_positions) + len(dca_positions)
                 print(f"Held {held_stocks} stocks (pending DCA + fully bought).")
             
-            position_value = sum(
-                open_positions[s]["Shares"] * date_data[date_data["Stock"] == s].iloc[0]["Close"]
-                for s in open_positions
-                if not date_data[date_data["Stock"] == s].empty
-            )
+                position_value = sum(
+                    open_positions[s]["Shares"] * last_known_prices.get(
+                        s, open_positions[s]["Price"]  # fallback to entry price if never seen
+                    )
+                    for s in open_positions
+                )
 
-            dca_value = sum(
-                dca_info["filled_shares"] * date_data[date_data["Stock"] == s].iloc[0]["Close"]
-                for s, dca_info in dca_positions.items()
-                if not date_data[date_data["Stock"] == s].empty
-            )
+                dca_value = sum(
+                    dca_info["filled_shares"] * last_known_prices.get(s, dca_info["entry_prices"][-1])
+                    for s, dca_info in dca_positions.items()
+                )
             
             dca_reserved = sum(
                 dca_info["pending_days"] * dca_info["daily_investment"]
@@ -443,6 +469,15 @@ class ExecutionLayer:
             try:
                 if dca_info["filled_shares"] > 0:
                     stock_data = last_date_data[last_date_data['Stock'] == stock]
+
+                    # Always refund reserved tranches regardless of whether stock has data
+                    unspent = dca_info["pending_days"] * dca_info["daily_investment"]
+                    capital = floor2(capital + unspent)
+
+                    if stock_data.empty:
+                        print(f"Warning: {stock} missing on final date — reserved capital refunded, filled shares written off")
+                        continue
+
                     if not stock_data.empty:
                         exit_price = stock_data.iloc[0].get('Close', 0)
                         n_shares = dca_info["filled_shares"]
@@ -450,9 +485,6 @@ class ExecutionLayer:
                         cashout = floor2(n_shares * exit_price) # Just for safety
                         capital = floor2(capital + cashout)
 
-                        # Money for tranches is pre-allocated after first tranche - refund it in the final day
-                        unspent = dca_info["pending_days"] * dca_info["daily_investment"]
-                        capital = floor2(capital + unspent)
                         print(f"Closed DCA {stock} on closing day: Sold at {exit_price:,.2f}. Capital: {capital}, Portfolio: {portfolio_value():,.2f}")
             except Exception as e:
                 print(f"Error on DCA stock {stock}: {e}")

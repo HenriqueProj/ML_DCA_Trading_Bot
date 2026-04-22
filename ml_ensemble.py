@@ -2,7 +2,7 @@ import xgboost as xgb
 from sklearn.ensemble import RandomForestClassifier, VotingClassifier
 from sklearn import svm
 from sklearn.inspection import permutation_importance
-from sklearn.metrics import accuracy_score, f1_score
+from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 from sklearn.utils.class_weight import compute_sample_weight
 
 from sklearn.pipeline import make_pipeline
@@ -47,11 +47,14 @@ class Ensemble():
                 cache_size=4000,       # default is 200MB
             )
         )
+
+        #scale_pos_weight = (y == 0).sum() / (y == 1).sum()
         xgb_model = xgb.XGBClassifier(
             objective='binary:logistic',   # was multi:softprob
             eval_metric='logloss',         # was mlogloss
             random_state=42,
             #num_class=3,
+            #scale_pos_weight=scale_pos_weight,
 
             # PERFORMANCE
             tree_method='hist',
@@ -67,6 +70,7 @@ class Ensemble():
         rf_model = RandomForestClassifier(
             random_state=42,
             max_depth= 7, 
+            #class_weight='balanced',
             #verbose=2,
             #class_weight= 'balanced',
             #n_classes=3
@@ -141,10 +145,12 @@ class Ensemble():
             'min_samples_leaf': trial.suggest_int('min_samples_leaf', 1, 10),
             'max_features': trial.suggest_categorical('max_features', ['sqrt', 'log2', 0.5]),
             'class_weight': trial.suggest_categorical('class_weight', [None, 'balanced']),
+
+            #'scale_pos_weight': (y_train == 0).sum() / (y_train == 1).sum()
         }
         model = RandomForestClassifier(**params)
         model.fit(X_train, y_train)
-        return f1_score(y_val, model.predict(X_val), average='binary')  # was 'weighted'
+        return roc_auc_score(y_val, model.predict_proba(X_val)[:, 1])  # was 'weighted'
 
     @staticmethod
     def objective_xgb(trial, X_train, y_train, X_val, y_val):
@@ -155,20 +161,18 @@ class Ensemble():
             'tree_method': 'hist',
             'device': 'cuda',
             'random_state': 42,
-            'eta': trial.suggest_float('eta', 0.001, 0.3, log=True),
-            'max_depth': trial.suggest_int('max_depth', 3, 10),
+            'eta': trial.suggest_float('eta', 0.01, 0.3, log=True),
+            'max_depth': trial.suggest_int('max_depth', 3, 7),
             'subsample': trial.suggest_float('subsample', 0.6, 1.0),
             'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0),
-            'min_child_weight': trial.suggest_int('min_child_weight', 1, 10),
-            'alpha': trial.suggest_float('reg_alpha', 1e-8, 1.0, log=True),
-            'lambda': trial.suggest_float('reg_lambda', 1e-8, 1.0, log=True),
+            'min_child_weight': trial.suggest_int('min_child_weight', 1, 50),
+            'alpha': trial.suggest_float('reg_alpha', 1e-8, 10.0, log=True),
+            'lambda': trial.suggest_float('reg_lambda', 1e-8, 10.0, log=True),
+            'n_estimators': trial.suggest_int('n_estimators', 100, 1000),
         }
         model = xgb.XGBClassifier(**params)
         model.fit(X_train, y_train)
-        return f1_score(y_val, model.predict(X_val), average='binary')  # was 'weighted'
-
-
-
+        return roc_auc_score(y_val, model.predict_proba(X_val)[:, 1])  # was 'weighted'
 
     @staticmethod
     def objective_svm(trial, X_train, y_train, X_val, y_val):
@@ -183,9 +187,9 @@ class Ensemble():
         }
         model = make_pipeline(StandardScaler(), svm.SVC(**params))
         model.fit(X_train, y_train)
-        return f1_score(y_val, model.predict(X_val), average='binary')  # was 'weighted'
+        return roc_auc_score(y_val, model.predict_proba(X_val)[:, 1])  # was 'weighted'
 
-    def tune(self, X_train, y_train, X_val, y_val, n_trials=20, models=['xgb','svm','rf']):
+    def tune(self, X_train, y_train, X_val, y_val, n_trials=30, models=['xgb','svm','rf']):
         results = {}
         for name, objective in [
             ('xgb', self.objective_xgb),
@@ -202,6 +206,6 @@ class Ensemble():
             )
             results[name] = study.best_params
             print(f"{name} best params: {study.best_params}")
-            print(f"{name} best f1: {study.best_value:.4f}", flush=True)
+            print(f"{name} best AUC_ROC: {study.best_value:.4f}", flush=True)
         
         return results

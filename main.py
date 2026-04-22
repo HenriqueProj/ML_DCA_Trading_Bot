@@ -78,6 +78,17 @@ def full_diagnostic(model, splits):
     print("\nIf train accuracy >> test accuracy (>10pp gap), suspect overfitting.")
     print("If both are ~50%, the signal may be too weak to learn reliably.")
 
+    print("------------ INDIVIDUAL MODELS ----------------")
+    for name, estimator in zip(
+    [n for n, _ in model.ensemble.estimators],
+    model.ensemble.estimators_
+    ):
+        print(f"\n=== {name.upper()} ===")
+        train_acc = accuracy_score(y_train, estimator.predict(X_train))
+        test_acc  = accuracy_score(y_test,  estimator.predict(X_test))
+        print(f"  Train: {train_acc:.4f}  |  Test: {test_acc:.4f}  |  Gap: {(train_acc-test_acc)*100:.1f}pp")
+        print(classification_report(y_test, estimator.predict(X_test), target_names=['Down','Up']))
+
     return {
         'train_acc': train_acc,
         'test_acc': test_acc,
@@ -128,7 +139,7 @@ def run(mode: str):
     elif mode == "predict":
         splits = DataLayer.load_splits_from_csv()
         ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"])
-        # full_diagnostic(Ensemble(), splits)
+        full_diagnostic(Ensemble(), splits)
 
     elif mode == "walk_forward":
         simulate_portfolio_walk_forward()
@@ -175,3 +186,4 @@ Choose what to run by passing a mode string:
 """
 if __name__ == "__main__":
     run("train")
+    #run("predict")

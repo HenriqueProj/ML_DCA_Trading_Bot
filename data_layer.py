@@ -120,7 +120,7 @@ class DataLayer:
         # Split by date
         validation_data = test_data[test_data['Date'] <= split_test_date]
         test_data = test_data[test_data['Date'] > split_test_date]
-
+        
         # Columns
         feature_columns = X.columns.tolist()
         metadata_columns = ['Stock', 'Date', 'Open', 'Close']
@@ -380,15 +380,17 @@ class DataLayer:
 
 
     # TODO: Adaptar ao desejado
-    def clean_data(df):
+    def clean_data(df, df_train):
         """Clean the dataframe by handling infinite values and outliers"""
         
         # Replace infinite values with NaN
         df = df.replace([np.inf, -np.inf], np.nan)
-        
+        df_train = df_train.replace([np.inf, -np.inf], np.nan)
+
         # Drop rows with NaN values
         initial_len = len(df)
         df = df.dropna()
+        df_train = df_train.dropna()
         print(f"Dropped {initial_len - len(df)} rows with NaN/infinite values")
         
         # Columns to never clip — these are prices/metadata, not features
@@ -397,15 +399,15 @@ class DataLayer:
         # Remove outliers using IQR method for each column
         for column in df.select_dtypes(include=[np.number]).columns:
             if column not in exclude_from_clipping:
-                Q1 = df[column].quantile(0.25)
-                Q3 = df[column].quantile(0.75)
+                Q1 = df_train[column].quantile(0.25)
+                Q3 = df_train[column].quantile(0.75)
                 IQR = Q3 - Q1
-                lower_bound = Q1 - 3 * IQR
-                upper_bound = Q3 + 3 * IQR
+                lower = Q1 - 3 * IQR
+                upper = Q3 + 3 * IQR
                 
                 # Cap the values instead of removing them
-                df[column] = df[column].clip(lower_bound, upper_bound)
-        
+                df[column] = df[column].clip(lower, upper)
+       
         return df
 
     # TODO: Adaptar ao desejado
@@ -429,13 +431,14 @@ class DataLayer:
         df = pd.concat(filtered_parts, ignore_index=True)
 
 
-        df = DataLayer.top_volatility_stocks(df)
+        #df = DataLayer.top_volatility_stocks(df)
+        print(f"Rows before cleaning: {len(df)}")
         df = DataLayer.generate_features(df)
 
         # Multi class problem:
         # Use rolling percentiles to ensure balanced signals
         future_returns = df.groupby('Stock')['Close'].transform(
-            lambda x: x.pct_change().shift(-5)
+            lambda x: x.pct_change(7).shift(-7)
         )
 
         df['Target'] = (future_returns > 0).astype(int)
@@ -497,11 +500,7 @@ class DataLayer:
         print(f"Dataset shape: {X.shape}")
         print(f"Number of features: {len(feature_columns)}")
         print(f"Class distribution:\n{y.value_counts(normalize=True)}")
-
-        # TODO: Scale the features (SVM does that already - needed?)
-        #scaler = StandardScaler()
-        #X_scaled = pd.DataFrame(scaler.fit_transform(X), columns=X.columns, index=X.index)
-        #return X_scaled, y, scaler
+        
         X_with_metadata = pd.concat([metadata, X], axis=1)
         
         DataLayer.save_data_to_csv(X, y, X_with_metadata)
@@ -511,6 +510,18 @@ class DataLayer:
             splits = DataLayer.split_data(X, y, X_with_metadata)
             if save_splits:
                 DataLayer.save_splits_to_csv(splits)
+            """
+            # Apply mask to train only
+            train_mask = splits['train']['X_with_metadata']['_future_return'].abs() > 0.02
+            splits['train']['X']               = splits['train']['X'][train_mask].reset_index(drop=True)
+            splits['train']['y']               = splits['train']['y'][train_mask].reset_index(drop=True)
+            splits['train']['X_with_metadata'] = splits['train']['X_with_metadata'][train_mask].reset_index(drop=True)
+
+            # Drop the temp column from all splits
+            for s in ['train', 'validation', 'test']:
+                splits[s]['X_with_metadata'] = splits[s]['X_with_metadata'].drop(columns=['_future_return'])
+            """
+
             return splits
     
         return X, y, X_with_metadata
