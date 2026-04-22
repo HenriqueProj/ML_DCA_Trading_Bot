@@ -185,5 +185,5 @@ Choose what to run by passing a mode string:
     "importances"    - print feature importances
 """
 if __name__ == "__main__":
-    run("train")
-    #run("predict")
+    #run("train")
+    run("predict")

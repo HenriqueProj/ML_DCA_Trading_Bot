@@ -380,17 +380,15 @@ class DataLayer:
 
 
     # TODO: Adaptar ao desejado
-    def clean_data(df, df_train):
+    def clean_data(df):
         """Clean the dataframe by handling infinite values and outliers"""
         
         # Replace infinite values with NaN
         df = df.replace([np.inf, -np.inf], np.nan)
-        df_train = df_train.replace([np.inf, -np.inf], np.nan)
 
         # Drop rows with NaN values
         initial_len = len(df)
         df = df.dropna()
-        df_train = df_train.dropna()
         print(f"Dropped {initial_len - len(df)} rows with NaN/infinite values")
         
         # Columns to never clip — these are prices/metadata, not features
@@ -399,8 +397,8 @@ class DataLayer:
         # Remove outliers using IQR method for each column
         for column in df.select_dtypes(include=[np.number]).columns:
             if column not in exclude_from_clipping:
-                Q1 = df_train[column].quantile(0.25)
-                Q3 = df_train[column].quantile(0.75)
+                Q1 = df[column].quantile(0.25)
+                Q3 = df[column].quantile(0.75)
                 IQR = Q3 - Q1
                 lower = Q1 - 3 * IQR
                 upper = Q3 + 3 * IQR
@@ -510,17 +508,6 @@ class DataLayer:
             splits = DataLayer.split_data(X, y, X_with_metadata)
             if save_splits:
                 DataLayer.save_splits_to_csv(splits)
-            """
-            # Apply mask to train only
-            train_mask = splits['train']['X_with_metadata']['_future_return'].abs() > 0.02
-            splits['train']['X']               = splits['train']['X'][train_mask].reset_index(drop=True)
-            splits['train']['y']               = splits['train']['y'][train_mask].reset_index(drop=True)
-            splits['train']['X_with_metadata'] = splits['train']['X_with_metadata'][train_mask].reset_index(drop=True)
-
-            # Drop the temp column from all splits
-            for s in ['train', 'validation', 'test']:
-                splits[s]['X_with_metadata'] = splits[s]['X_with_metadata'].drop(columns=['_future_return'])
-            """
 
             return splits
     

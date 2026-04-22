@@ -10,6 +10,9 @@ from sklearn.inspection import permutation_importance
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 
+# ── Magnificent 7 ──────────────────────────────────────────────────────────────
+MAG7 = {"AAPL", "MSFT", "NVDA", "GOOGL", "GOOG", "AMZN", "META", "TSLA"}
+
 def floor2(x):
     """Floor a value to 2 decimal places. Avoids investing fractions of cents """
     return math.floor(x * 100) / 100
@@ -24,7 +27,6 @@ def calculate_tranches_no(confidence, conf_low=0.6, conf_high=0.9,
 
 def calculate_sp_value(date_prices):
     value = 0
-
     for entry in date_prices:
         value += entry["Close"]
     return value
@@ -82,6 +84,92 @@ def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices
     fig.savefig(save_path, dpi=150)
     plt.close(fig)
     print(f"Saved → {save_path}")
+
+
+def _print_daily_summary(date_str, buys, sells, stop_losses, portfolio_val, capital, held):
+    """
+    Compact daily summary. Each argument is a list of dicts with trade details.
+    Prints nothing if a day was completely quiet.
+    """
+    if not buys and not sells and not stop_losses:
+        return
+
+    sep = "─" * 72
+    print(f"\n{sep}")
+    print(f"  {date_str}   held={held:2d}   portfolio={portfolio_val:>10,.2f}   cash={capital:>10,.2f}")
+    print(sep)
+
+    if buys:
+        print(f"  {'BUY':4s}  {'Stock':<8} {'Conf':>6}  {'Tranches':>8}  {'$/tranche':>10}  {'Price':>8}  {'Mag7':>5}")
+        for b in buys:
+            m7 = "★" if b["stock"] in MAG7 else ""
+            print(f"  {'BUY':4s}  {b['stock']:<8} {b['conf']:>6.2f}  {b['tranches']:>8d}  {b['daily_alloc']:>10.2f}  {b['price']:>8.2f}  {m7:>5}")
+
+    if sells:
+        print(f"  {'SELL':4s}  {'Stock':<8} {'Bought':>10}  {'Sold':>8}  {'P&L%':>7}  {'Mag7':>5}")
+        for s in sells:
+            pnl = (s["exit"] / s["entry"] - 1) * 100
+            sign = "+" if pnl >= 0 else ""
+            m7 = "★" if s["stock"] in MAG7 else ""
+            print(f"  {'SELL':4s}  {s['stock']:<8} {s['entry']:>10.2f}  {s['exit']:>8.2f}  {sign}{pnl:>6.1f}%  {m7:>5}")
+
+    if stop_losses:
+        print(f"  {'STOP':4s}  {'Stock':<8} {'Bought':>10}  {'Sold':>8}  {'Loss%':>7}  {'Mag7':>5}")
+        for sl in stop_losses:
+            pnl = (sl["exit"] / sl["entry"] - 1) * 100
+            m7 = "★" if sl["stock"] in MAG7 else ""
+            print(f"  {'STOP':4s}  {sl['stock']:<8} {sl['entry']:>10.2f}  {sl['exit']:>8.2f}  {pnl:>6.1f}%  {m7:>5}")
+
+
+def _print_mag7_summary(trade_log):
+    """Print a final Magnificent 7 exposure report."""
+    mag7_trades = [t for t in trade_log if t["stock"] in MAG7]
+
+    print("\n" + "═" * 72)
+    print("  MAGNIFICENT 7 EXPOSURE REPORT")
+    print("═" * 72)
+
+    if not mag7_trades:
+        print("  No Magnificent 7 stocks were traded during this simulation.")
+        print("═" * 72)
+        return
+
+    # Group by stock
+    by_stock = {}
+    for t in mag7_trades:
+        by_stock.setdefault(t["stock"], []).append(t)
+
+    for stock, events in sorted(by_stock.items()):
+        buys       = [e for e in events if e["action"] == "buy"]
+        sells      = [e for e in events if e["action"] in ("sell", "stop_loss")]
+        total_inv  = sum(e.get("invested", 0) for e in buys)
+        pnl_pct    = [((e["exit"] / e["entry"]) - 1) * 100 for e in sells if "exit" in e]
+        avg_pnl    = sum(pnl_pct) / len(pnl_pct) if pnl_pct else float("nan")
+        stops      = sum(1 for e in sells if e["action"] == "stop_loss")
+
+        print(f"\n  {stock}")
+        print(f"    Entries      : {len(buys)}")
+        print(f"    Exits        : {len(sells)}  (stop-losses: {stops})")
+        print(f"    Total invested: ${total_inv:,.2f}")
+        if pnl_pct:
+            print(f"    Avg exit P&L : {avg_pnl:+.1f}%  (range {min(pnl_pct):+.1f}% … {max(pnl_pct):+.1f}%)")
+        for e in buys:
+            print(f"      ↳ BUY  {e['date']}  conf={e.get('conf', '?'):.2f}  "
+                  f"${e.get('invested', 0):,.2f}  ({e.get('tranches', '?')} tranches)")
+        for e in sells:
+            tag = "STOP" if e["action"] == "stop_loss" else "SELL"
+            pnl_str = f"{((e['exit']/e['entry'])-1)*100:+.1f}%" if "exit" in e else "?"
+            print(f"      ↳ {tag}  {e['date']}  entry={e.get('entry', '?'):.2f}  "
+                  f"exit={e.get('exit', '?'):.2f}  P&L={pnl_str}")
+
+    # Quick stats across all Mag7
+    all_pnl = [((e["exit"] / e["entry"]) - 1) * 100
+               for e in mag7_trades if e["action"] in ("sell", "stop_loss") and "exit" in e]
+    print(f"\n  Mag7 total trades : {len(mag7_trades)}")
+    print(f"  Mag7 stocks touched: {', '.join(sorted(by_stock.keys()))}")
+    if all_pnl:
+        print(f"  Mag7 avg exit P&L : {sum(all_pnl)/len(all_pnl):+.1f}%")
+    print("═" * 72)
 
 
 class ExecutionLayer:
@@ -149,7 +237,7 @@ class ExecutionLayer:
         print(f"Testing {len(combos)} combinations...")
 
         #for thresholds, tranches, allocation in combos:
-        for thresholds, tranches in combos: 
+        for thresholds, tranches in combos:
             final_capital = ExecutionLayer.simulate_portfolio(
                 val_data,
                 dca_params={
@@ -197,11 +285,10 @@ class ExecutionLayer:
         MAX_CONCURRENT_POSITIONS = 20
         STOP_LOSS_COOLDOWN = 10
 
-        df_filtered = df_.copy() 
+        df_filtered = df_.copy()
         os.makedirs(plots_dir, exist_ok=True)
 
-        if not(start_date == None or end_date == None):
-            # Filter to date range first
+        if not (start_date is None or end_date is None):
             start_ts = pd.to_datetime(start_date)
             end_ts   = pd.to_datetime(end_date)
             df_filtered = df_[(df_['Date'] >= start_ts) & (df_['Date'] <= end_ts)].copy()
@@ -223,16 +310,20 @@ class ExecutionLayer:
         first_date_data = df_filtered[df_filtered['Date'] == unique_dates[0]]
         stock_start_prices = {row['Stock']: row['Close'] for _, row in first_date_data.iterrows()}
 
-        sp_prices = []
-        portfolio = []
-        daily_entries = []
-        daily_exits   = []
+        sp_prices      = []
+        portfolio      = []
+        daily_entries  = []
+        daily_exits    = []
         last_known_prices = {}
-        stop_loss_cooldown = {}  # stock -> date of last stop loss
+        stop_loss_cooldown = {}
+
+        # ── Master trade log (used for Mag7 report & any future analysis) ──────
+        trade_log = []   # list of dicts: {action, stock, date, conf, entry, exit, invested, tranches}
 
         # Sort dates for chronological processing
         unique_dates = sorted(df_filtered['Date'].unique())
         print(f"Simulation period: {unique_dates[0].date()} to {unique_dates[-1].date()}")
+        print(f"Total trading days: {len(unique_dates)}")
 
         def portfolio_value():
             pv = sum(
@@ -253,15 +344,16 @@ class ExecutionLayer:
             )
             return floor2(capital + pv + dv + dr)
 
-        print("Total trading days: ", len(unique_dates))
         for date in unique_dates:
-            entries_today = 0
-            exits_today   = 0
-
             date_str = date if isinstance(date, str) else date.strftime("%Y-%m-%d")
             
             # Get all stocks for this date
             date_data = df_filtered[df_filtered['Date'] == date]
+
+            # Daily trade buckets for the summary printer
+            day_buys        = []
+            day_sells       = []
+            day_stop_losses = []
 
             for _, row in date_data.iterrows():
                 last_known_prices[row['Stock']] = row['Close']
@@ -274,38 +366,26 @@ class ExecutionLayer:
             if len(X_pred) > 0:
                 # Predict for all stocks on this date at once
                 predictions, confidences = ensemble.predict_with_confidence(X_pred, debug=False)
-                threshold = 0.55
-                below = (confidences < threshold).sum()
-                total = len(confidences)
-                print(f"Below {threshold} confidence: {below}/{total} ({below/total*100:.1f}%)")
-                print(f"Above {threshold} confidence: {total-below}/{total} ({(total-below)/total*100:.1f}%)")
-                print(f"Confidence stats: min={confidences.min():.3f}, mean={confidences.mean():.3f}, max={confidences.max():.3f}")
-                
-                print(f"\nDate: {date_str}")
-                print(f"Predictions distribution: 0(Down): {sum(predictions==0)}, 1(Up): {sum(predictions==1)}")
                 
                 if current_positions >= MAX_CONCURRENT_POSITIONS:
                     stock_allocation = 0
                 else:
                     stock_allocation = floor2(capital / (MAX_CONCURRENT_POSITIONS - current_positions))
 
-                # First, process pending DCA from previous days
+                # ── 1. Process pending DCA tranches ───────────────────────────
                 for stock, dca_info in list(dca_positions.items()):
                     if dca_info["pending_days"] > 0:
                         # Find the stock data for today
                         stock_data = date_data[date_data['Stock'] == stock]
                         if not stock_data.empty:
-                            entry_price = stock_data.iloc[0].get('Open', 0)
-                            
-                            # Calculate shares to buy today
+                            entry_price     = stock_data.iloc[0].get('Open', 0)
                             daily_investment = dca_info["daily_investment"]
-                            shares_to_buy = daily_investment / entry_price
-                            
-                            # Update DCA position
+                            shares_to_buy    = daily_investment / entry_price
+
                             dca_info["filled_shares"] += shares_to_buy
-                            dca_info["pending_days"] -= 1
+                            dca_info["pending_days"]  -= 1
                             dca_info["entry_prices"].append(entry_price)
-                            
+
                             #capital -= daily_investment -> NO DEDUCTION! Full deduction for all DCA shares was made on the first day
                             
                             # If all DCA days are filled, move to regular open_positions
@@ -314,203 +394,173 @@ class ExecutionLayer:
                                 avg_price = floor2(sum(dca_info["entry_prices"]) / len(dca_info["entry_prices"]))
                                 open_positions[stock] = {
                                     "Shares": dca_info["filled_shares"],
-                                    "Price": avg_price,
-                                    "Date": dca_info["first_buy"],  # First buy date
+                                    "Price":  avg_price,
+                                    "Date":   dca_info["first_buy"],
+                                    "Conf":   dca_info.get("conf", float("nan")),
                                 }
                                 del dca_positions[stock]
-                                print(f"DCA position for {stock} fully filled.")
 
-
-                # Second: Checks if stop losses are triggered
-                for idx, (_, row) in enumerate(date_data.iterrows()):
+                # ── 2. Stop-loss checks ───────────────────────────────────────
+                for _, row in date_data.iterrows():
                     stock = row['Stock']
-
                     if stock in open_positions:
                         position_info = open_positions[stock]
-                    
-                        enter_price = position_info["Price"]
-                        open_price = row.get('Open', 0)
-                        
+                        enter_price   = position_info["Price"]
+                        open_price    = row.get('Open', 0)
+
                         if open_price < enter_price * (1 - STOP_LOSS_VALUE):
-                            open_positions.pop(stock)  # only pop if triggered
-
-                            n_shares = position_info["Shares"]
-                            date_buy = position_info["Date"]
-                            price_buy = position_info["Price"]
-
-                            cashout = floor2(n_shares * open_price) # Just for safety
-                            capital = floor2(capital + cashout)
+                            open_positions.pop(stock)
+                            n_shares   = position_info["Shares"]
+                            cashout    = floor2(n_shares * open_price)
+                            capital    = floor2(capital + cashout)
                             current_positions -= 1
-
-                            # After stop loss triggered, dont buy the stock for X days
                             stop_loss_cooldown[stock] = date
 
-                            # Increase allocation after a sell
-                            print(f"{stock} TRIGGERED STOP LOSS ({STOP_LOSS_VALUE * 100}%)!!!!: Bought at {price_buy:,.2f}, sold at {open_price:,.2f}.\n \
-                                   Capital: {capital}, Portfolio: {portfolio_value():,.2f}")
-                
+                            event = {
+                                "action": "stop_loss", "stock": stock, "date": date_str,
+                                "entry": position_info["Price"], "exit": open_price,
+                                "conf":  position_info.get("Conf", float("nan")),
+                            }
+                            trade_log.append(event)
+                            day_stop_losses.append(event)
 
-                # 2 loops: one for sells and one for buys (for better debugging)
-                # Buying loop (first, because buy is at Open)
-                #for idx, (_, row) in enumerate(date_data.iterrows()):
-
-                # Sort by confidence descending so highest-conviction trades get priority
-                # when the position limit (MAX_CONCURRENT_POSITIONS) is tight
+                # ── 3. Buy loop ───────────────────────────────────────────────
                 buy_order = sorted(range(len(date_data)), key=lambda i: confidences[i], reverse=True)
                 for idx in buy_order:
-                    row = date_data.iloc[idx]
+                    row   = date_data.iloc[idx]
                     stock = row['Stock']
-                    pred = predictions[idx]
-                    conf = confidences[idx]
+                    pred  = predictions[idx]
+                    conf  = confidences[idx]
 
-                    dca_tranches = calculate_tranches_no(conf, dca_params["conf_low"], dca_params["conf_high"], dca_params["tranches_low"], dca_params["tranches_mid"], dca_params["tranches_high"])
+                    dca_tranches        = calculate_tranches_no(conf, dca_params["conf_low"], dca_params["conf_high"],
+                                                                dca_params["tranches_low"], dca_params["tranches_mid"], dca_params["tranches_high"])
                     dca_daily_allocation = floor2(stock_allocation / dca_tranches)
 
-                    if pred == 1 and (stock not in open_positions and stock not in dca_positions) and (dca_daily_allocation >= 1 and capital > stock_allocation and current_positions < MAX_CONCURRENT_POSITIONS):
-                        
+                    if (pred == 1
+                            and stock not in open_positions
+                            and stock not in dca_positions
+                            and dca_daily_allocation >= 1
+                            and capital > stock_allocation
+                            and current_positions < MAX_CONCURRENT_POSITIONS):
+
                         if stock in stop_loss_cooldown:
                             days_in_cooldown = (date - stop_loss_cooldown[stock]).days
                             if days_in_cooldown < STOP_LOSS_COOLDOWN:
                                 continue
-                            # Cooldown passed
                             stop_loss_cooldown.pop(stock)
-                        
+
                         entry_price = row.get('Open', 0)
-
                         dca_positions[stock] = {
-                            "filled_shares": dca_daily_allocation / entry_price,
-                            "pending_days":  dca_tranches - 1,
+                            "filled_shares":    dca_daily_allocation / entry_price,
+                            "pending_days":     dca_tranches - 1,
                             "daily_investment": dca_daily_allocation,
-                            "entry_prices": [entry_price],  # Add this to track prices for average
-                            "first_buy": date_str
+                            "entry_prices":     [entry_price],
+                            "first_buy":        date_str,
+                            "conf":             conf,
                         }
-                        capital = floor2(capital - stock_allocation)  # Counts all money as gone in the first day: Avoids investing future DCA money on other buys
+                        capital           = floor2(capital - stock_allocation)
                         current_positions += 1
-                        entries_today += 1
-                        print(f"Started DCA for {stock}: Bought 1/{dca_tranches} on {date_str} at {entry_price:,.2f}. Buying {dca_tranches}x {dca_daily_allocation}$ tranches. Confidence: {conf:,.2f}")
-                    
-                # Selling loop (Second - sell at Close)
-                #for idx, (_, row) in enumerate(date_data.iterrows()):
 
-                # Sort by confidence descending so highest-conviction trades get priority
-                # when the position limit (MAX_CONCURRENT_POSITIONS) is tight
+                        event = {
+                            "action": "buy", "stock": stock, "date": date_str,
+                            "conf": conf, "tranches": dca_tranches,
+                            "invested": stock_allocation, "entry": entry_price,
+                            "price": entry_price, "daily_alloc": dca_daily_allocation,
+                        }
+                        trade_log.append(event)
+                        day_buys.append(event)
+
+                # ── 4. Sell loop ──────────────────────────────────────────────
                 sell_order = sorted(range(len(date_data)), key=lambda i: confidences[i], reverse=True)
                 for idx in sell_order:
-                    row = date_data.iloc[idx]
+                    row   = date_data.iloc[idx]
                     stock = row['Stock']
-                    pred = predictions[idx]
-                    conf = confidences[idx]
+                    pred  = predictions[idx]
+                    conf  = confidences[idx]
 
-                    # Portfolio logic
                     if pred == 0 and stock in open_positions:
-                        # Calculate P&L
                         position_info = open_positions.pop(stock)
-                        
-                        n_shares = position_info["Shares"]
-                        exit_price = row.get('Close', 0)
-
-                        date_buy = position_info["Date"]
-                        price_buy = position_info["Price"]
-
-                        cashout = floor2(n_shares * exit_price) # Just for safety
-                        capital = floor2(capital + cashout)
+                        exit_price    = row.get('Close', 0)
+                        n_shares      = position_info["Shares"]
+                        cashout       = floor2(n_shares * exit_price)
+                        capital       = floor2(capital + cashout)
                         current_positions -= 1
-                        exits_today += 1
-                        # Increase allocation after a sell
-                        print(f"Closed {stock}: Bought on {date_buy} at {price_buy:,.2f}, sold on {date_str} at {exit_price:,.2f}. Capital: {capital}, Portfolio: {portfolio_value():,.2f}")
 
-                # Just for debugging
-                held_stocks = len(open_positions) + len(dca_positions)
-                print(f"Held {held_stocks} stocks (pending DCA + fully bought).")
-            
-                position_value = sum(
-                    open_positions[s]["Shares"] * last_known_prices.get(
-                        s, open_positions[s]["Price"]  # fallback to entry price if never seen
-                    )
-                    for s in open_positions
-                )
+                        event = {
+                            "action": "sell", "stock": stock, "date": date_str,
+                            "entry": position_info["Price"], "exit": exit_price,
+                            "conf":  conf,
+                        }
+                        trade_log.append(event)
+                        day_sells.append(event)
 
-                dca_value = sum(
-                    dca_info["filled_shares"] * last_known_prices.get(s, dca_info["entry_prices"][-1])
-                    for s, dca_info in dca_positions.items()
-                )
-            
-            dca_reserved = sum(
-                dca_info["pending_days"] * dca_info["daily_investment"]
-                for dca_info in dca_positions.values()
-            )
+            # ── Daily summary (replaces verbose per-stock prints) ─────────────
+            held = len(open_positions) + len(dca_positions)
+            _print_daily_summary(date_str, day_buys, day_sells, day_stop_losses, portfolio_value(), capital, held)
+
+            # ── Bookkeeping ───────────────────────────────────────────────────
+            position_value = sum(open_positions[s]["Shares"] * last_known_prices.get(s, open_positions[s]["Price"]) for s in open_positions)
+            dca_value      = sum(dca_info["filled_shares"] * last_known_prices.get(s, dca_info["entry_prices"][-1]) for s, dca_info in dca_positions.items())
+            dca_reserved   = sum(dca_info["pending_days"] * dca_info["daily_investment"] for dca_info in dca_positions.values())
 
             portfolio.append(capital + position_value + dca_value + dca_reserved)
-            daily_entries.append(entries_today)
-            daily_exits.append(exits_today)
+            daily_entries.append(len(day_buys))
+            daily_exits.append(len(day_sells) + len(day_stop_losses))
 
-            # Inside the date loop, replace calculate_sp_value:
             normalized_prices = []
             for _, row in date_data.iterrows():
                 stock = row['Stock']
                 if stock in stock_start_prices and stock_start_prices[stock] > 0:
                     normalized_prices.append(row['Close'] / stock_start_prices[stock])
-
             if normalized_prices:
                 sp_prices.append((sum(normalized_prices) / len(normalized_prices)) * 1000)
             else:
-                print("VALUE NOT PRESENT!!!!!!!!!!!!!!")
-                sp_prices.append(sp_prices[-1])
+                sp_prices.append(sp_prices[-1] if sp_prices else 1000)
 
-        # Time ended - Close all open positions
-        last_date = unique_dates[-1]
-        last_date_str = last_date if isinstance(last_date, str) else last_date.strftime("%Y-%m-%d")
+        # ── Close out all positions at end ────────────────────────────────────
+        last_date      = unique_dates[-1]
+        last_date_str  = last_date if isinstance(last_date, str) else last_date.strftime("%Y-%m-%d")
         last_date_data = df_filtered[df_filtered['Date'] == last_date]
-        
-        
-        # Time ended - Close all DCA positions
+
         for stock in list(dca_positions.keys()):
             dca_info = dca_positions[stock]
             try:
                 if dca_info["filled_shares"] > 0:
-                    stock_data = last_date_data[last_date_data['Stock'] == stock]
-
-                    # Always refund reserved tranches regardless of whether stock has data
                     unspent = dca_info["pending_days"] * dca_info["daily_investment"]
                     capital = floor2(capital + unspent)
-
+                    stock_data = last_date_data[last_date_data['Stock'] == stock]
                     if stock_data.empty:
                         print(f"Warning: {stock} missing on final date — reserved capital refunded, filled shares written off")
                         continue
-
-                    if not stock_data.empty:
-                        exit_price = stock_data.iloc[0].get('Close', 0)
-                        n_shares = dca_info["filled_shares"]
-                        
-                        cashout = floor2(n_shares * exit_price) # Just for safety
-                        capital = floor2(capital + cashout)
-
-                        print(f"Closed DCA {stock} on closing day: Sold at {exit_price:,.2f}. Capital: {capital}, Portfolio: {portfolio_value():,.2f}")
+                    exit_price = stock_data.iloc[0].get('Close', 0)
+                    cashout    = floor2(dca_info["filled_shares"] * exit_price)
+                    capital    = floor2(capital + cashout)
+                    trade_log.append({"action": "sell", "stock": stock, "date": last_date_str,
+                                      "entry": dca_info["entry_prices"][0], "exit": exit_price})
             except Exception as e:
                 print(f"Error on DCA stock {stock}: {e}")
 
-        # Close all full positions
-        for stock in open_positions.keys():
+        for stock in list(open_positions.keys()):
             position_info = open_positions[stock]
-
             try:
-                n_shares = position_info["Shares"]
                 exit_price = last_date_data[last_date_data['Stock'] == stock].iloc[0].get('Close')
-
-                date_buy = position_info["Date"]
-                price_buy = position_info["Price"]
-
-                cashout = floor2(n_shares * exit_price)
-                capital = floor2(capital + cashout)
-                print(f"Closed {stock} on closing day: Bought on {date_buy} at {price_buy:,.2f}, sold on {last_date_str} at {exit_price:,.2f}. Capital: {capital}, Portfolio: {portfolio_value():,.2f}")
+                cashout    = floor2(position_info["Shares"] * exit_price)
+                capital    = floor2(capital + cashout)
+                trade_log.append({"action": "sell", "stock": stock, "date": last_date_str,
+                                  "entry": position_info["Price"], "exit": exit_price})
             except Exception as e:
-                print(f"Error on DCA stock {stock}: {e}")
+                print(f"Error on stock {stock}: {e}")
 
+        # ── Final reports ─────────────────────────────────────────────────────
+        print(f"\n{'─'*72}")
+        print(f"  Last portfolio snapshot : {portfolio[-1]:>12,.2f}")
+        print(f"  Capital (all closed)    : {capital:>12,.2f}")
+        print(f"  Total trades logged     : {len(trade_log)}")
+        print(f"{'─'*72}")
 
-        print(f"\n--- Final reconciliation ---")
-        print(f"Last portfolio snapshot (end of last day): {portfolio[-1]:,.2f}")
-        print(f"Capital after closing all positions:        {capital:,.2f}")
+        _print_mag7_summary(trade_log)
 
+        # ── Plots ─────────────────────────────────────────────────────────────
         fig, ax = plt.subplots()
         ax.plot(unique_dates, portfolio, label="Portfolio")
         ax.plot(unique_dates, sp_prices, label="S&P")
