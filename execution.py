@@ -86,59 +86,59 @@ def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices
     print(f"Saved → {save_path}")
 
 
+
 def _print_daily_summary(date_str, buys, sells, stop_losses, portfolio_val, capital, held):
     """
-    Compact daily summary. Each argument is a list of dicts with trade details.
-    Prints nothing if a day was completely quiet.
+    Compact daily summary. Prints nothing if a day was completely quiet.
+    Single unified table:  ACTION  STOCK  CONF  ENTRY  EXIT  P&L%  TRANCHES  $/TR  ★
+    Buy-only columns (TRANCHES, $/TR) show '─' for sells/stops and vice-versa.
     """
     if not buys and not sells and not stop_losses:
         return
-
+ 
+    # ── header ────────────────────────────────────────────────────────────────
     sep = "─" * 72
     print(f"\n{sep}")
     print(f"  {date_str}   held={held:2d}   portfolio={portfolio_val:>10,.2f}   cash={capital:>10,.2f}")
     print(sep)
-
-    if buys:
-        print(f"  {'BUY':4s}  {'Stock':<8} {'Conf':>6}  {'Tranches':>8}  {'$/tranche':>10}  {'Price':>8}  {'Mag7':>5}")
-        for b in buys:
-            m7 = "★" if b["stock"] in MAG7 else ""
-            print(f"  {'BUY':4s}  {b['stock']:<8} {b['conf']:>6.2f}  {b['tranches']:>8d}  {b['daily_alloc']:>10.2f}  {b['price']:>8.2f}  {m7:>5}")
-
-    if sells:
-        print(f"  {'SELL':4s}  {'Stock':<8} {'Bought':>10}  {'Sold':>8}  {'P&L%':>7}  {'Mag7':>5}")
-        for s in sells:
-            pnl = (s["exit"] / s["entry"] - 1) * 100
-            sign = "+" if pnl >= 0 else ""
-            m7 = "★" if s["stock"] in MAG7 else ""
-            print(f"  {'SELL':4s}  {s['stock']:<8} {s['entry']:>10.2f}  {s['exit']:>8.2f}  {sign}{pnl:>6.1f}%  {m7:>5}")
-
-    if stop_losses:
-        print(f"  {'STOP':4s}  {'Stock':<8} {'Bought':>10}  {'Sold':>8}  {'Loss%':>7}  {'Mag7':>5}")
-        for sl in stop_losses:
-            pnl = (sl["exit"] / sl["entry"] - 1) * 100
-            m7 = "★" if sl["stock"] in MAG7 else ""
-            print(f"  {'STOP':4s}  {sl['stock']:<8} {sl['entry']:>10.2f}  {sl['exit']:>8.2f}  {pnl:>6.1f}%  {m7:>5}")
-
-
+    print(f"  {'ACT':<4}  {'STOCK':<7}  {'CONF':>5}  {'ENTRY':>8}  {'EXIT':>8}  {'P&L%':>6}  {'TR':>2}  {'$/TR':>7}  {'':>1}")
+    print(f"  {'─'*4}  {'─'*7}  {'─'*5}  {'─'*8}  {'─'*8}  {'─'*6}  {'─'*2}  {'─'*7}  {'─'*1}")
+ 
+    def _row(action, stock, conf, entry, exit_p, tranches, daily_alloc):
+        m7    = "★" if stock in MAG7 else " "
+        pnl   = (exit_p / entry - 1) * 100 if exit_p is not None else None
+        ex_s  = f"{exit_p:8.2f}"      if exit_p     is not None else "─" * 8
+        pnl_s = f"{pnl:+6.1f}%"      if pnl        is not None else "─" * 7
+        tr_s  = f"{tranches:2d}"      if tranches   is not None else "─" * 2
+        da_s  = f"{daily_alloc:7.2f}" if daily_alloc is not None else "─" * 7
+        print(f"  {action:<4}  {stock:<7}  {conf:5.2f}  {entry:8.2f}  {ex_s}  {pnl_s}  {tr_s}  {da_s}  {m7}")
+ 
+    for b  in buys:
+        _row("BUY",  b["stock"],  b["conf"],  b["entry"],  None,        b["tranches"], b["daily_alloc"])
+    for s  in sells:
+        _row("SELL", s["stock"],  s["conf"],  s["entry"],  s["exit"],   None,          None)
+    for sl in stop_losses:
+        _row("STOP", sl["stock"], sl["conf"], sl["entry"], sl["exit"],  None,          None)
+ 
+ 
 def _print_mag7_summary(trade_log):
     """Print a final Magnificent 7 exposure report."""
     mag7_trades = [t for t in trade_log if t["stock"] in MAG7]
-
+ 
     print("\n" + "═" * 72)
     print("  MAGNIFICENT 7 EXPOSURE REPORT")
     print("═" * 72)
-
+ 
     if not mag7_trades:
         print("  No Magnificent 7 stocks were traded during this simulation.")
         print("═" * 72)
         return
-
+ 
     # Group by stock
     by_stock = {}
     for t in mag7_trades:
         by_stock.setdefault(t["stock"], []).append(t)
-
+ 
     for stock, events in sorted(by_stock.items()):
         buys       = [e for e in events if e["action"] == "buy"]
         sells      = [e for e in events if e["action"] in ("sell", "stop_loss")]
@@ -146,7 +146,7 @@ def _print_mag7_summary(trade_log):
         pnl_pct    = [((e["exit"] / e["entry"]) - 1) * 100 for e in sells if "exit" in e]
         avg_pnl    = sum(pnl_pct) / len(pnl_pct) if pnl_pct else float("nan")
         stops      = sum(1 for e in sells if e["action"] == "stop_loss")
-
+ 
         print(f"\n  {stock}")
         print(f"    Entries      : {len(buys)}")
         print(f"    Exits        : {len(sells)}  (stop-losses: {stops})")
@@ -161,7 +161,7 @@ def _print_mag7_summary(trade_log):
             pnl_str = f"{((e['exit']/e['entry'])-1)*100:+.1f}%" if "exit" in e else "?"
             print(f"      ↳ {tag}  {e['date']}  entry={e.get('entry', '?'):.2f}  "
                   f"exit={e.get('exit', '?'):.2f}  P&L={pnl_str}")
-
+ 
     # Quick stats across all Mag7
     all_pnl = [((e["exit"] / e["entry"]) - 1) * 100
                for e in mag7_trades if e["action"] in ("sell", "stop_loss") and "exit" in e]
