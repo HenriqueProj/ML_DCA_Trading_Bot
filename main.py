@@ -6,6 +6,9 @@ from sklearn.model_selection import train_test_split
 from ml_ensemble import Ensemble
 from data_layer import DataLayer
 from execution import ExecutionLayer
+from sklearn.dummy import DummyClassifier
+from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
+import numpy as np
 
 def full_diagnostic(model, splits):
     X_train = splits['train']['X']
@@ -20,8 +23,18 @@ def full_diagnostic(model, splits):
     print(f"  Train accuracy : {train_acc:.4f}  ({train_acc*100:.1f}%)")
     print(f"  Test  accuracy : {test_acc:.4f}  ({test_acc*100:.1f}%)")
     print(f"  Gap            : {(train_acc - test_acc)*100:.1f} pp")
+    
+    dummy = DummyClassifier(strategy='most_frequent')
+    dummy.fit(X_train, y_train)
+    dummy_score = roc_auc_score(y_test, dummy.predict_proba(X_test)[:, 1])
+
+    print(f"\nDummy score (close to 0.5 -> good): {dummy_score}")
+    print(np.corrcoef(X_train.T, y_train))
+    print(X_train.mean())
+    print(X_test.mean())  # should be close
     print("=" * 50)
     
+
     print("\n── Test classification report ──")
     print(classification_report(y_test, model.predict(X_test),
                                  target_names=['Down (0)', 'Up (1)']))  # was 3 classes
@@ -185,5 +198,6 @@ Choose what to run by passing a mode string:
     "importances"    - print feature importances
 """
 if __name__ == "__main__":
-    #run("train")
-    run("predict")
+    run("train")
+    #run("predict")
+    #run("grid_search")

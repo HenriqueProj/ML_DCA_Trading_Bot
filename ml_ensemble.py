@@ -27,7 +27,7 @@ class Ensemble():
 
     def create_train_model(self, X,y, file='ensemble.joblib'):
         # TODO: Ver (e adicionar) parametros, etc...
-        
+        """
         svm_model = make_pipeline(
             StandardScaler(),  # SVM requires scaled features!
             svm.SVC(
@@ -47,7 +47,7 @@ class Ensemble():
                 cache_size=4000,       # default is 200MB
             )
         )
-
+        """
         #scale_pos_weight = (y == 0).sum() / (y == 1).sum()
         xgb_model = xgb.XGBClassifier(
             objective='binary:logistic',   # was multi:softprob
@@ -57,8 +57,6 @@ class Ensemble():
             #scale_pos_weight=scale_pos_weight,
 
             # PERFORMANCE
-            tree_method='hist',
-            device="cuda",
             #verbosity=3,   
             #max_depth=6,          # shallower trees
             #n_estimators=200,     # limit number of trees
@@ -77,7 +75,8 @@ class Ensemble():
         )
 
         ensemble = VotingClassifier(
-            estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
+            #estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
+            estimators=[('rf', rf_model), ('xgb', xgb_model)],
             voting='soft',  
             # PERFORMANCE
             #n_jobs=-1
@@ -158,8 +157,6 @@ class Ensemble():
             'objective': 'binary:logistic',  # was multi:softprob
             'eval_metric': 'logloss',        # was mlogloss
             # num_class removed
-            'tree_method': 'hist',
-            'device': 'cuda',
             'random_state': 42,
             'eta': trial.suggest_float('eta', 0.01, 0.3, log=True),
             'max_depth': trial.suggest_int('max_depth', 3, 7),
@@ -194,7 +191,7 @@ class Ensemble():
         for name, objective in [
             ('xgb', self.objective_xgb),
             ('rf', self.objective_rf),
-            ('svm', self.objective_svm)
+            #('svm', self.objective_svm)
         ]:
             if name not in models:
                 continue

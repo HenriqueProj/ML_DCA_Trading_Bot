@@ -206,7 +206,7 @@ class ExecutionLayer:
         if param_grid is None:
             param_grid = {
                 'conf_thresholds': [
-                    (0.5, 0.75),
+                    (0.55, 0.75),
                     (0.6, 0.8),
                     (0.6, 0.9),
                     (0.55, 0.85),
@@ -281,7 +281,8 @@ class ExecutionLayer:
                 'tranches_low': 5, 'tranches_mid': 4, 'tranches_high': 3,
             }
 
-        STOP_LOSS_VALUE = 0.20
+        # Disabled for now
+        STOP_LOSS_VALUE = 1
         MAX_CONCURRENT_POSITIONS = 20
         STOP_LOSS_COOLDOWN = 10
 
@@ -437,6 +438,7 @@ class ExecutionLayer:
                     dca_daily_allocation = floor2(stock_allocation / dca_tranches)
 
                     if (pred == 1
+                            and conf >= 0.51
                             and stock not in open_positions
                             and stock not in dca_positions
                             and dca_daily_allocation >= 1
@@ -478,7 +480,10 @@ class ExecutionLayer:
                     pred  = predictions[idx]
                     conf  = confidences[idx]
 
-                    if pred == 0 and stock in open_positions:
+                    if (pred == 0 
+                        and conf >= 0.51
+                        and stock in open_positions):
+
                         position_info = open_positions.pop(stock)
                         exit_price    = row.get('Close', 0)
                         n_shares      = position_info["Shares"]
