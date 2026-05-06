@@ -9,6 +9,7 @@ from execution import ExecutionLayer
 from sklearn.dummy import DummyClassifier
 from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 import numpy as np
+import pandas as pd
 
 def full_diagnostic(model, splits):
     X_train = splits['train']['X']
@@ -24,16 +25,22 @@ def full_diagnostic(model, splits):
     print(f"  Test  accuracy : {test_acc:.4f}  ({test_acc*100:.1f}%)")
     print(f"  Gap            : {(train_acc - test_acc)*100:.1f} pp")
     
+    """
     dummy = DummyClassifier(strategy='most_frequent')
     dummy.fit(X_train, y_train)
     dummy_score = roc_auc_score(y_test, dummy.predict_proba(X_test)[:, 1])
-
     print(f"\nDummy score (close to 0.5 -> good): {dummy_score}")
     print(np.corrcoef(X_train.T, y_train))
     print(X_train.mean())
     print(X_test.mean())  # should be close
+
+    y_proba = model.predict_proba(X_test)[:, 1]
+    plt.hist(y_proba, bins=50)
+    plt.axvline(0.5, color='red', label='threshold')
+    plt.title('Predicted probability distribution')
+    plt.show()
     print("=" * 50)
-    
+    """
 
     print("\n── Test classification report ──")
     print(classification_report(y_test, model.predict(X_test),
@@ -130,24 +137,38 @@ def simulate_portfolio_walk_forward():
 def run(mode: str):
     """
     Choose what to run by passing a mode string:
- 
-        "train"          - load fresh data, train, simulate, diagnostic
-        "predict"        - load saved splits + pretrained model, simulate, diagnostic
-        "walk_forward"   - k-fold walk-forward portfolio simulation
-        "grid_search"    - grid search DCA params, then simulate with best params
-        "tune"           - Optuna hyper-parameter tuning
-        "importances"    - print feature importances
-    """
- 
-    if mode == "train":
-        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True)
 
-        Ensemble(
+        "train"            - load fresh data, train, simulate, diagnostic
+        "sweep_horizons"   - train and evaluate across all prediction horizons
+                             (1, 5, 7, 14, 21, 30, 60 days); prints a full
+                             diagnostic for each so you can compare which
+                             horizon yields the most learnable signal
+        "predict"          - load saved splits + pretrained model, simulate, diagnostic
+        "walk_forward"     - k-fold walk-forward portfolio simulation
+        "grid_search"      - grid search DCA params, then simulate with best params
+        "tune"             - Optuna hyper-parameter tuning
+        "importances"      - print feature importances
+    """
+    if mode == "train":
+        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=14)
+
+        ensemble = Ensemble(
             X=splits['train']['X'],
             y=splits['train']['y'],
         )
         ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"])
-        full_diagnostic(Ensemble(), splits)
+        full_diagnostic(ensemble, splits)
+
+    elif mode == "sweep_horizons":
+        for horizon in [1, 5, 7, 14, 21, 30, 60]:
+            splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon)
+
+            ensemble = Ensemble(
+                X=splits['train']['X'],
+                y=splits['train']['y'],
+            )
+            ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"])
+            full_diagnostic(ensemble, splits)
  
     elif mode == "predict":
         splits = DataLayer.load_splits_from_csv()
@@ -190,14 +211,19 @@ def run(mode: str):
 # ──────────────────────────────────────────────
 """
 Choose what to run by passing a mode string:
-    "train"          - load fresh data, train, simulate, diagnostic
-    "predict"        - load saved splits + pretrained model, simulate, diagnostic
-    "walk_forward"   - k-fold walk-forward portfolio simulation
-    "grid_search"    - grid search DCA params, then simulate with best params
-    "tune"           - Optuna hyper-parameter tuning
-    "importances"    - print feature importances
+    "train"            - load fresh data, train, simulate, diagnostic
+    "sweep_horizons"   - train + evaluate for horizons [1,5,7,14,21,30,60]
+    "predict"          - load saved splits + pretrained model, simulate, diagnostic
+    "walk_forward"     - k-fold walk-forward portfolio simulation
+    "grid_search"      - grid search DCA params, then simulate with best params
+    "tune"             - Optuna hyper-parameter tuning
+    "importances"      - print feature importances
 """
 if __name__ == "__main__":
-    run("train")
-    #run("predict")
+   # run("train")
+    run("predict")
+    #run("sweep_horizons")
+    #run("walk_forward")
     #run("grid_search")
+    #run("tune")
+    #run("importances")

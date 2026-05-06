@@ -282,15 +282,19 @@ class DataLayer:
         
         df = df.copy()
         # ============= TREND INDICATORS =============
-        sma_20 = ta.sma(df['Close'], length=20)
-        sma_50 = ta.sma(df['Close'], length=50)
-        ema_12 = ta.ema(df['Close'], length=12)
-        ema_26 = ta.ema(df['Close'], length=26)
-
-        df['SMA_20_50_ratio'] = sma_20 / sma_50
-        df['EMA_12_26_ratio'] = ema_12 / ema_26
-        df['Price_vs_SMA20']  = df['Close'] / sma_20   # NEW: where price sits vs MA
-        df['Price_vs_SMA50']  = df['Close'] / sma_50   # NEW
+        # Simple Moving Averages
+        df['SMA_10'] = ta.sma(df['Close'], length=10)
+        df['SMA_20'] = ta.sma(df['Close'], length=20)
+        df['SMA_50'] = ta.sma(df['Close'], length=50)
+        
+        # Exponential Moving Averages
+        df['EMA_12'] = ta.ema(df['Close'], length=12)
+        df['EMA_26'] = ta.ema(df['Close'], length=26)
+        df['EMA_20'] = ta.ema(df['Close'], length=20)
+        
+        # Moving Average Crossovers (features)
+        df['SMA_20_50_ratio'] = df['SMA_20'] / df['SMA_50']  # Golden/Death cross indicator
+        df['EMA_12_26_ratio'] = df['EMA_12'] / df['EMA_26']  # MACD without smoothing
         
         # ============= MOMENTUM INDICATORS =============
         # RSI
@@ -307,10 +311,9 @@ class DataLayer:
         df = pd.concat([df, macd], axis=1)  # Adds MACD_12_26_9, MACDs_12_26_9, MACDh_12_26_9
         
         # Additional MACD features
-        df['MACD_norm']           = df['MACD_12_26_9'] / df['Close']   # replaces raw MACD
-        df['MACDs_norm']          = df['MACDs_12_26_9'] / df['Close']  # replaces raw signal
-        df['MACDh_norm']          = df['MACDh_12_26_9'] / df['Close']  # replaces raw histogram
-        df['MACD_histogram_change'] = df['MACDh_12_26_9'].diff() / df['Close']
+        df['MACD_histogram'] = df['MACDh_12_26_9']
+        df['MACD_signal_diff'] = df['MACD_12_26_9'] - df['MACDs_12_26_9']
+        df['MACD_histogram_change'] = df['MACDh_12_26_9'].diff()
         
         # ============= VOLATILITY INDICATORS =============
         # Bollinger Bands
@@ -322,18 +325,17 @@ class DataLayer:
         df['BB_width'] = (df['BBU_20_2.0_2.0'] - df['BBL_20_2.0_2.0']) / df['BBM_20_2.0_2.0']  # Band width percentage
         
         # Average True Range (ATR)
-        #df['ATR_14'] = ta.atr(df['High'], df['Low'], df['Close'], length=14)
-        atr_14 = ta.atr(df['High'], df['Low'], df['Close'], length=14)
-        #df['ATR_7'] = ta.atr(df['High'], df['Low'], df['Close'], length=7)
+        df['ATR_14'] = ta.atr(df['High'], df['Low'], df['Close'], length=14)
+        df['ATR_7'] = ta.atr(df['High'], df['Low'], df['Close'], length=7)
         
         # Normalized ATR (volatility relative to price)
-        df['ATR_percent'] = atr_14 / df['Close'] * 100
+        df['ATR_percent'] = df['ATR_14'] / df['Close'] * 100
         
         # ============= VOLUME INDICATORS =============
         # On-Balance Volume (OBV)
-        df['OBV']         = ta.obv(df['Close'], df['Volume'])
-        obv_ema           = ta.ema(df['OBV'], length=20)
-        df['OBV_ratio']   = df['OBV'] / obv_ema           # only ratio, drop raw OBV
+        df['OBV'] = ta.obv(df['Close'], df['Volume'])
+        df['OBV_EMA'] = ta.ema(df['OBV'], length=20)  # Smoothed OBV
+        df['OBV_ratio'] = df['OBV'] / df['OBV_EMA']  # OBV momentum
         
         # Volume indicators
         df['Volume_SMA'] = ta.sma(df['Volume'], length=20)
@@ -407,7 +409,7 @@ class DataLayer:
         return df
 
     # TODO: Adaptar ao desejado
-    def load_and_prepare_data(create_splits=True, save_splits=True):
+    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=7):
         """
         Load and prepare the stock data for binary classification
         We'll predict if stock price goes up or down next day
@@ -434,41 +436,45 @@ class DataLayer:
         # Multi class problem:
         # Use rolling percentiles to ensure balanced signals
         future_returns = df.groupby('Stock')['Close'].transform(
-            lambda x: x.pct_change(7).shift(-7)
+            lambda x: x.pct_change(horizon).shift(-horizon)
         )
 
         df['Target'] = (future_returns > 0).astype(int)
 
         feature_columns = [
             # Price-based
-            'Returns', 'Volume_Change', 'High-Low', 'Close-Open',
+            'Returns', 'Volume_Change', 'High-Low', 'Close-Open',  # + Volume_Change
 
-            # Moving Averages — ratios only, no raw prices
+            # Moving Averages
+            'SMA_20', 'SMA_50',
+            'EMA_12', 'EMA_20', 'EMA_26',
             'SMA_20_50_ratio', 'EMA_12_26_ratio',
-            'Price_vs_SMA20', 'Price_vs_SMA50',
 
             # Momentum
             'RSI_14', 'RSI_7',
             'STOCHk_14_3_3', 'STOCHd_14_3_3',
+            # removed: Williams_%R (never generated)
 
-            # MACD — normalized, no raw values
-            'MACD_norm', 'MACDs_norm', 'MACDh_norm',
-            'MACD_histogram_change',
+            # MACD
+            'MACD_12_26_9', 'MACDs_12_26_9', 'MACDh_12_26_9',
+            'MACD_signal_diff', 'MACD_histogram_change',  # + MACD_signal_diff
 
             # Volatility
-            'ATR_percent',
+            'ATR_14', 'ATR_7', 'ATR_percent',  # + ATR_percent
             'BB_position', 'BB_width',
-            # BBP_20_2.0_2.0 removed — identical to BB_position
+            'BBP_20_2.0_2.0',
 
             # Volume
-            'OBV_ratio',          # raw OBV removed
+            'OBV', 'OBV_ratio',
             'Volume_ratio', 'Volume_ROC',
+            # removed: Volume_price_trend, OBV_price_trend (never generated)
 
             # DMI/ADX
             'ADX_14', 'DMP_14', 'DMN_14',
-            'DMI_diff', 'DMI_strength',
+            'DMI_diff', 'DMI_strength'
         ]
 
+        
         # Add lag features for key indicators
         for lag in [1, 2, 3, 5]:
             df[f'Returns_lag_{lag}'] = df.groupby('Stock')['Returns'].shift(lag)

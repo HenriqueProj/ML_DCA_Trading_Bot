@@ -58,7 +58,7 @@ class Ensemble():
 
             # PERFORMANCE
             #verbosity=3,   
-            #max_depth=6,          # shallower trees
+            max_depth=5,          # shallower trees
             #n_estimators=200,     # limit number of trees
             #learning_rate=0.1,
 
@@ -70,7 +70,6 @@ class Ensemble():
             max_depth= 7, 
             #class_weight='balanced',
             #verbose=2,
-            #class_weight= 'balanced',
             #n_classes=3
         )
 
@@ -196,7 +195,8 @@ class Ensemble():
             if name not in models:
                 continue
             print(f"\nTuning {name}...")
-            study = optuna.create_study(direction='maximize')
+            sampler = optuna.samplers.TPESampler(seed=42)
+            study = optuna.create_study(direction='maximize', sampler=sampler)
             study.optimize(
                 lambda trial: objective(trial, X_train, y_train, X_val, y_val),
                 n_trials=n_trials

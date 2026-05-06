@@ -171,6 +171,64 @@ def _print_mag7_summary(trade_log):
         print(f"  Mag7 avg exit P&L : {sum(all_pnl)/len(all_pnl):+.1f}%")
     print("═" * 72)
 
+def _print_stock_frequency_report(trade_log: list):
+    """
+    Prints which stocks were picked most, with win-rate and avg P&L.
+    Pairs every buy with its matching sell/stop by stock name (FIFO).
+    """
+    from collections import defaultdict
+
+    buys_q = defaultdict(list)
+    pairs  = []
+
+    for e in trade_log:
+        if e["action"] == "buy":
+            buys_q[e["stock"]].append(e)
+        elif e["action"] in ("sell", "stop_loss") and buys_q[e["stock"]]:
+            buy = buys_q[e["stock"]].pop(0)
+            pairs.append({
+                "stock":  e["stock"],
+                "entry":  buy["entry"],
+                "exit":   e.get("exit", buy["entry"]),
+                "action": e["action"],
+                "conf":   buy.get("conf", float("nan")),
+            })
+
+    if not pairs:
+        print("  No completed trades to report.")
+        return
+
+    stats = defaultdict(lambda: {"trades": 0, "wins": 0, "pnl": []})
+    for p in pairs:
+        pnl = (p["exit"] / p["entry"] - 1) * 100
+        s   = stats[p["stock"]]
+        s["trades"] += 1
+        s["pnl"].append(pnl)
+        if pnl > 0:
+            s["wins"] += 1
+
+    ranked = sorted(stats.items(), key=lambda x: x[1]["trades"], reverse=True)
+
+    print("\n" + "═" * 72)
+    print("  STOCK FREQUENCY & PERFORMANCE REPORT  (completed trades only)")
+    print("═" * 72)
+    print(f"  {'STOCK':<8} {'TRADES':>6} {'WIN%':>6} {'AVG P&L':>8} {'BEST':>7} {'WORST':>7}")
+    print(f"  {'─'*8} {'─'*6} {'─'*6} {'─'*8} {'─'*7} {'─'*7}")
+
+    for stock, s in ranked[:30]:
+        win_pct = 100 * s["wins"] / s["trades"]
+        avg_pnl = sum(s["pnl"]) / len(s["pnl"])
+        m7_tag  = " ★" if stock in MAG7 else ""
+        print(f"  {stock:<8} {s['trades']:>6} {win_pct:>5.0f}% {avg_pnl:>+7.1f}% "
+              f"{max(s['pnl']):>+6.1f}% {min(s['pnl']):>+6.1f}%{m7_tag}")
+
+    total_wins = sum(s["wins"]   for _, s in stats.items())
+    total      = sum(s["trades"] for _, s in stats.items())
+    all_pnl    = [p for _, s in stats.items() for p in s["pnl"]]
+    print(f"\n  Unique stocks traded : {len(stats)}")
+    print(f"  Overall win rate     : {100*total_wins/total:.1f}%")
+    print(f"  Overall avg P&L      : {sum(all_pnl)/len(all_pnl):+.2f}%")
+    print("═" * 72)
 
 class ExecutionLayer:
     def print_feature_importances(model, X_val, y_val, n_repeats=10):
@@ -277,8 +335,8 @@ class ExecutionLayer:
     def simulate_portfolio(df_, start_date=None, end_date=None, dca_params=None, file='ensemble.joblib',  plots_dir='Data'):
         if dca_params is None:
             dca_params = {
-                'conf_low': 0.6, 'conf_high': 0.9,
-                'tranches_low': 5, 'tranches_mid': 4, 'tranches_high': 3,
+                'conf_low': 0.55, 'conf_high': 0.75,
+                'tranches_low': 4, 'tranches_mid': 3, 'tranches_high': 2,
             }
 
         # Disabled for now
@@ -560,10 +618,13 @@ class ExecutionLayer:
         print(f"\n{'─'*72}")
         print(f"  Last portfolio snapshot : {portfolio[-1]:>12,.2f}")
         print(f"  Capital (all closed)    : {capital:>12,.2f}")
+        print(f"  Final S&P basket value  : {sp_prices[-1]:>12,.2f}")
         print(f"  Total trades logged     : {len(trade_log)}")
         print(f"{'─'*72}")
 
         _print_mag7_summary(trade_log)
+
+        _print_stock_frequency_report(trade_log)
 
         # ── Plots ─────────────────────────────────────────────────────────────
         fig, ax = plt.subplots()
