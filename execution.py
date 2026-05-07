@@ -332,6 +332,30 @@ class ExecutionLayer:
         }
         return best_dca_params, results_df
         
+
+    # Uses (Open price * Volume) heuristic to approximate company size
+    def _weighted_allocation(stock, capital, daily_weights, fallback_slots):
+        equal_slice = capital / max(fallback_slots, 1)
+
+        if not daily_weights or stock not in daily_weights:
+            return floor2(equal_slice)
+
+        ranks       = sorted(daily_weights, key=daily_weights.get)  # ascending by price
+        n           = len(ranks)
+        rank        = ranks.index(stock)
+        median_rank = (n - 1) / 2
+
+        if rank <= median_rank:
+            multiplier = 0.5 + (rank / median_rank) * 0.5
+        else:
+            multiplier = 1.0 + ((rank - median_rank) / (n - 1 - median_rank)) * 1.0
+
+        raw = equal_slice * multiplier  # already bounded [0.5, 2.0] by construction
+        raw = min(raw, capital * 0.10)  # only keep the hard capital cap
+
+        print(f"  Allocation {stock}: {multiplier:.2f}x equal-weight  (rank={rank}/{n-1})")
+        return floor2(raw)
+
     def simulate_portfolio(df_, start_date=None, end_date=None, dca_params=None, file='ensemble.joblib',  plots_dir='Data'):
         if dca_params is None:
             dca_params = {
@@ -373,6 +397,8 @@ class ExecutionLayer:
         portfolio      = []
         daily_entries  = []
         daily_exits    = []
+        mag7_prices    = []   # single Mag7 basket, averaged & normalised (base 1 000)
+
         last_known_prices = {}
         stop_loss_cooldown = {}
 
@@ -417,19 +443,22 @@ class ExecutionLayer:
             for _, row in date_data.iterrows():
                 last_known_prices[row['Stock']] = row['Close']
 
+            # ── Cap-weight by close price relative to all stocks today ──
+            print(date_data.columns.tolist())
+            total_dv   = (date_data['Open'] * date_data['Volume']).sum()
+            daily_weights = {
+                row['Stock']: (row['Open'] * row['Volume']) / total_dv
+                for _, row in date_data.iterrows()
+            }
+
             # Prepare features (exclude non-feature columns)
             feature_cols = [col for col in date_data.columns 
-                        if col not in ['Stock', 'Date', 'Open', 'Close']]
+                        if col not in ['Stock', 'Date', 'Open', 'Close', 'Volume']]
             X_pred = date_data[feature_cols]
             
             if len(X_pred) > 0:
                 # Predict for all stocks on this date at once
                 predictions, confidences = ensemble.predict_with_confidence(X_pred, debug=False)
-                
-                if current_positions >= MAX_CONCURRENT_POSITIONS:
-                    stock_allocation = 0
-                else:
-                    stock_allocation = floor2(capital / (MAX_CONCURRENT_POSITIONS - current_positions))
 
                 # ── 1. Process pending DCA tranches ───────────────────────────
                 for stock, dca_info in list(dca_positions.items()):
@@ -485,11 +514,20 @@ class ExecutionLayer:
 
                 # ── 3. Buy loop ───────────────────────────────────────────────
                 buy_order = sorted(range(len(date_data)), key=lambda i: confidences[i], reverse=True)
+                
                 for idx in buy_order:
                     row   = date_data.iloc[idx]
                     stock = row['Stock']
                     pred  = predictions[idx]
                     conf  = confidences[idx]
+
+                    if current_positions >= MAX_CONCURRENT_POSITIONS:
+                        stock_allocation = 0
+                    else:
+                        stock_allocation   = ExecutionLayer._weighted_allocation(
+                            stock, capital, daily_weights,
+                            fallback_slots=MAX_CONCURRENT_POSITIONS - current_positions
+                        )
 
                     dca_tranches        = calculate_tranches_no(conf, dca_params["conf_low"], dca_params["conf_high"],
                                                                 dca_params["tranches_low"], dca_params["tranches_mid"], dca_params["tranches_high"])
@@ -580,6 +618,19 @@ class ExecutionLayer:
             else:
                 sp_prices.append(sp_prices[-1] if sp_prices else 1000)
 
+            # ── Mag7 basket (average of available tickers, base 1 000) ──────────
+            mag7_vals = []
+            for ticker in MAG7:
+                ticker_rows = date_data[date_data['Stock'] == ticker]
+                if (not ticker_rows.empty
+                        and ticker in stock_start_prices
+                        and stock_start_prices[ticker] > 0):
+                    mag7_vals.append(ticker_rows.iloc[0]['Close'] / stock_start_prices[ticker])
+            if mag7_vals:
+                mag7_prices.append((sum(mag7_vals) / len(mag7_vals)) * 1000)
+            else:
+                mag7_prices.append(mag7_prices[-1] if mag7_prices else 1000)
+
         # ── Close out all positions at end ────────────────────────────────────
         last_date      = unique_dates[-1]
         last_date_str  = last_date if isinstance(last_date, str) else last_date.strftime("%Y-%m-%d")
@@ -619,6 +670,7 @@ class ExecutionLayer:
         print(f"  Last portfolio snapshot : {portfolio[-1]:>12,.2f}")
         print(f"  Capital (all closed)    : {capital:>12,.2f}")
         print(f"  Final S&P basket value  : {sp_prices[-1]:>12,.2f}")
+        print(f"  Final Mag7 basket value  : {mag7_prices[-1]:>12,.2f}")
         print(f"  Total trades logged     : {len(trade_log)}")
         print(f"{'─'*72}")
 
@@ -630,6 +682,7 @@ class ExecutionLayer:
         fig, ax = plt.subplots()
         ax.plot(unique_dates, portfolio, label="Portfolio")
         ax.plot(unique_dates, sp_prices, label="S&P")
+        #ax.plot(unique_dates, mag7_prices, label="Mag7 basket")
         ax.legend()
         fig.savefig(f'{plots_dir}/portfolio_vs_sp500.png')
         plt.close(fig)
