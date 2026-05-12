@@ -334,27 +334,27 @@ class ExecutionLayer:
         
 
     # Uses (Open price * Volume) heuristic to approximate company size
-    def _weighted_allocation(stock, capital, daily_weights, fallback_slots):
-        equal_slice = capital / max(fallback_slots, 1)
+    def _weighted_allocation(
+        stock, capital, daily_weights, candidates,
+        max_positions=20, min_factor=0.5, max_factor=2.0
+    ):
+        baseline = capital / max_positions 
 
         if not daily_weights or stock not in daily_weights:
-            return floor2(equal_slice)
+            return floor2(baseline)
 
-        ranks       = sorted(daily_weights, key=daily_weights.get)  # ascending by price
-        n           = len(ranks)
-        rank        = ranks.index(stock)
-        median_rank = (n - 1) / 2
+        vals = np.array([daily_weights.get(s, 0.0) for s in candidates], dtype=float)
+        lo, hi = vals.min(), vals.max()
 
-        if rank <= median_rank:
-            multiplier = 0.5 + (rank / median_rank) * 0.5
-        else:
-            multiplier = 1.0 + ((rank - median_rank) / (n - 1 - median_rank)) * 1.0
+        if hi == lo:
+            return floor2(baseline)
 
-        raw = equal_slice * multiplier  # already bounded [0.5, 2.0] by construction
-        raw = min(raw, capital * 0.10)  # only keep the hard capital cap
+        scaled = min_factor + (max_factor - min_factor) * (vals - lo) / (hi - lo)
+        scaled /= scaled.mean()
 
-        print(f"  Allocation {stock}: {multiplier:.2f}x equal-weight  (rank={rank}/{n-1})")
-        return floor2(raw)
+        weight = scaled[candidates.index(stock)]
+        return floor2(baseline * weight)
+
 
     def simulate_portfolio(df_, start_date=None, end_date=None, dca_params=None, file='ensemble.joblib',  plots_dir='Data'):
         if dca_params is None:
@@ -444,7 +444,6 @@ class ExecutionLayer:
                 last_known_prices[row['Stock']] = row['Close']
 
             # ── Cap-weight by close price relative to all stocks today ──
-            print(date_data.columns.tolist())
             total_dv   = (date_data['Open'] * date_data['Volume']).sum()
             daily_weights = {
                 row['Stock']: (row['Open'] * row['Volume']) / total_dv
@@ -513,60 +512,72 @@ class ExecutionLayer:
                             day_stop_losses.append(event)
 
                 # ── 3. Buy loop ───────────────────────────────────────────────
+
+                slots = MAX_CONCURRENT_POSITIONS - current_positions
                 buy_order = sorted(range(len(date_data)), key=lambda i: confidences[i], reverse=True)
-                
+
+                # Collect eligible stock names first (names, not indices)
+                candidates = []
+                for idx in buy_order:
+                    if len(candidates) >= slots:
+                        break
+                    row  = date_data.iloc[idx]
+                    stock = row['Stock']
+                    if (predictions[idx] == 1
+                            and confidences[idx] >= 0.51
+                            and stock not in open_positions
+                            and stock not in dca_positions):
+                        if stock in stop_loss_cooldown:
+                            if (date - stop_loss_cooldown[stock]).days < STOP_LOSS_COOLDOWN:
+                                continue
+                        candidates.append(stock)
+
+                # Real buy loop
                 for idx in buy_order:
                     row   = date_data.iloc[idx]
                     stock = row['Stock']
                     pred  = predictions[idx]
                     conf  = confidences[idx]
 
-                    if current_positions >= MAX_CONCURRENT_POSITIONS:
-                        stock_allocation = 0
-                    else:
-                        stock_allocation   = ExecutionLayer._weighted_allocation(
-                            stock, capital, daily_weights,
-                            fallback_slots=MAX_CONCURRENT_POSITIONS - current_positions
-                        )
-
-                    dca_tranches        = calculate_tranches_no(conf, dca_params["conf_low"], dca_params["conf_high"],
-                                                                dca_params["tranches_low"], dca_params["tranches_mid"], dca_params["tranches_high"])
+                    if stock not in candidates:
+                        continue
+                    
+                    slots = MAX_CONCURRENT_POSITIONS - current_positions
+                    stock_allocation     = ExecutionLayer._weighted_allocation(
+                        stock, capital, daily_weights, candidates,
+                        max_positions=slots
+                    )
+                    dca_tranches = calculate_tranches_no(conf, dca_params["conf_low"], dca_params["conf_high"],
+                                                            dca_params["tranches_low"], dca_params["tranches_mid"],
+                                                            dca_params["tranches_high"])
                     dca_daily_allocation = floor2(stock_allocation / dca_tranches)
 
-                    if (pred == 1
-                            and conf >= 0.51
-                            and stock not in open_positions
-                            and stock not in dca_positions
-                            and dca_daily_allocation >= 1
-                            and capital > stock_allocation
-                            and current_positions < MAX_CONCURRENT_POSITIONS):
+                    if dca_daily_allocation < 1 or capital <= stock_allocation:
+                        continue
 
-                        if stock in stop_loss_cooldown:
-                            days_in_cooldown = (date - stop_loss_cooldown[stock]).days
-                            if days_in_cooldown < STOP_LOSS_COOLDOWN:
-                                continue
-                            stop_loss_cooldown.pop(stock)
+                    if stock in stop_loss_cooldown:
+                        stop_loss_cooldown.pop(stock)
 
-                        entry_price = row.get('Open', 0)
-                        dca_positions[stock] = {
-                            "filled_shares":    dca_daily_allocation / entry_price,
-                            "pending_days":     dca_tranches - 1,
-                            "daily_investment": dca_daily_allocation,
-                            "entry_prices":     [entry_price],
-                            "first_buy":        date_str,
-                            "conf":             conf,
-                        }
-                        capital           = floor2(capital - stock_allocation)
-                        current_positions += 1
-
-                        event = {
-                            "action": "buy", "stock": stock, "date": date_str,
-                            "conf": conf, "tranches": dca_tranches,
-                            "invested": stock_allocation, "entry": entry_price,
-                            "price": entry_price, "daily_alloc": dca_daily_allocation,
-                        }
-                        trade_log.append(event)
-                        day_buys.append(event)
+                    entry_price = row.get('Open', 0)
+                    dca_positions[stock] = {
+                        "filled_shares":    dca_daily_allocation / entry_price,
+                        "pending_days":     dca_tranches - 1,
+                        "daily_investment": dca_daily_allocation,
+                        "entry_prices":     [entry_price],
+                        "first_buy":        date_str,
+                        "conf":             conf,
+                    }
+                    capital = floor2(capital - stock_allocation)
+                    current_positions += 1
+                    
+                    event = {
+                        "action": "buy", "stock": stock, "date": date_str,
+                        "conf": conf, "tranches": dca_tranches,
+                        "invested": stock_allocation, "entry": entry_price,
+                        "price": entry_price, "daily_alloc": dca_daily_allocation,
+                    }
+                    trade_log.append(event)
+                    day_buys.append(event)
 
                 # ── 4. Sell loop ──────────────────────────────────────────────
                 sell_order = sorted(range(len(date_data)), key=lambda i: confidences[i], reverse=True)

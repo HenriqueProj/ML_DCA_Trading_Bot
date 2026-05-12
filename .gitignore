@@ -1,4 +1,4 @@
 *.joblib
 __pycache__
 Data/
-out
+out*

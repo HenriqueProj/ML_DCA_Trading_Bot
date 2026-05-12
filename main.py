@@ -220,10 +220,10 @@ Choose what to run by passing a mode string:
     "importances"      - print feature importances
 """
 if __name__ == "__main__":
-    #run("train")
+    run("train")
     #run("predict")
     #run("sweep_horizons")
-    run("walk_forward")
+    #run("walk_forward")
     #run("grid_search")
     #run("tune")
     #run("importances")
