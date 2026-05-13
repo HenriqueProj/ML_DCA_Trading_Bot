@@ -352,6 +352,10 @@ class ExecutionLayer:
         scaled = min_factor + (max_factor - min_factor) * (vals - lo) / (hi - lo)
         scaled /= scaled.mean()
 
+        # clip AFTER normalizing, then renormalize to preserve budget
+        scaled = np.clip(scaled, min_factor, max_factor)
+        scaled /= scaled.mean()   # second pass restores sum ≈ capital
+
         weight = scaled[candidates.index(stock)]
         return floor2(baseline * weight)
 
