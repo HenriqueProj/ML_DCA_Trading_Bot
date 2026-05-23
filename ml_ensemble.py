@@ -7,6 +7,7 @@ from sklearn.utils.class_weight import compute_sample_weight
 
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import cross_val_score, StratifiedKFold, TimeSeriesSplit
 
 import pandas as pd
 import numpy as np
@@ -50,27 +51,27 @@ class Ensemble():
         """
         #scale_pos_weight = (y == 0).sum() / (y == 1).sum()
         xgb_model = xgb.XGBClassifier(
+            # Fixed parameters
             objective='binary:logistic',   # was multi:softprob
             eval_metric='logloss',         # was mlogloss
             random_state=42,
-            #num_class=3,
-            #scale_pos_weight=scale_pos_weight,
-
-            # PERFORMANCE
-            #verbosity=3,   
-            max_depth=5,          # shallower trees
-            #n_estimators=200,     # limit number of trees
-            #learning_rate=0.1,
-
-            #subsample=0.8,        # faster + regularization
-            #colsample_bytree=0.8,
+            
+            # Parameters after tuning
+            #eta=0.08901076111384049, 
+            #max_depth=5, 
+            #subsample=0.8506069966101463, 
+            #colsample_bytree=0.9591349112959382, 
+            #min_child_weight=44, 
+            #reg_alpha=1.1561723493433793e-05, 
+            #reg_lambda=3.943408924694384e-08, 
+            #n_estimators=253
+            
+            # Default
+            max_depth=5
         )   
         rf_model = RandomForestClassifier(
             random_state=42,
             max_depth= 7, 
-            #class_weight='balanced',
-            #verbose=2,
-            #n_classes=3
         )
 
         ensemble = VotingClassifier(
@@ -134,41 +135,81 @@ class Ensemble():
         return accuracy
         
     @staticmethod
-    def objective_rf(trial, X_train, y_train, X_val, y_val):
+    def objective_rf(trial, X_train, y_train):
+
         params = {
             'random_state': 42,
-            'max_depth': trial.suggest_int('max_depth', 3, 15),
+            'max_depth': trial.suggest_int('max_depth', 3, 10),
             'n_estimators': trial.suggest_int('n_estimators', 100, 500),
             'min_samples_split': trial.suggest_int('min_samples_split', 2, 20),
             'min_samples_leaf': trial.suggest_int('min_samples_leaf', 1, 10),
             'max_features': trial.suggest_categorical('max_features', ['sqrt', 'log2', 0.5]),
             'class_weight': trial.suggest_categorical('class_weight', [None, 'balanced']),
-
-            #'scale_pos_weight': (y_train == 0).sum() / (y_train == 1).sum()
+            'ccp_alpha': trial.suggest_float('ccp_alpha', 0.0, 0.01),
         }
-        model = RandomForestClassifier(**params)
-        model.fit(X_train, y_train)
-        return roc_auc_score(y_val, model.predict_proba(X_val)[:, 1])  # was 'weighted'
+
+        cv = TimeSeriesSplit(n_splits=5)
+        fold_scores = []
+
+        for fold, (train_idx, val_idx) in enumerate(cv.split(X_train, y_train)):
+            X_fold_train, X_fold_val = X_train.iloc[train_idx], X_train.iloc[val_idx]
+            y_fold_train, y_fold_val = y_train.iloc[train_idx], y_train.iloc[val_idx]
+
+            # Skip folds where validation set has only one class
+            if len(np.unique(y_fold_val)) < 2:
+                continue
+
+            model = RandomForestClassifier(**params)
+            model.fit(X_fold_train, y_fold_train)
+
+            score = roc_auc_score(y_fold_val, model.predict_proba(X_fold_val)[:, 1])
+            fold_scores.append(score)
+
+            trial.report(np.mean(fold_scores), fold)
+            if trial.should_prune():
+                raise optuna.exceptions.TrialPruned()
+
+        if not fold_scores:
+            raise optuna.exceptions.TrialPruned()
+
+        return np.mean(fold_scores) - np.std(fold_scores)
 
     @staticmethod
-    def objective_xgb(trial, X_train, y_train, X_val, y_val):
+    def objective_xgb(trial, X_train, y_train):
         params = {
-            'objective': 'binary:logistic',  # was multi:softprob
-            'eval_metric': 'logloss',        # was mlogloss
-            # num_class removed
+            'objective': 'binary:logistic',
+            'eval_metric': 'logloss',
             'random_state': 42,
             'eta': trial.suggest_float('eta', 0.01, 0.3, log=True),
-            'max_depth': trial.suggest_int('max_depth', 3, 7),
+            'max_depth': trial.suggest_int('max_depth', 3, 5),            # tightened
             'subsample': trial.suggest_float('subsample', 0.6, 1.0),
             'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0),
             'min_child_weight': trial.suggest_int('min_child_weight', 1, 50),
             'alpha': trial.suggest_float('reg_alpha', 1e-8, 10.0, log=True),
             'lambda': trial.suggest_float('reg_lambda', 1e-8, 10.0, log=True),
-            'n_estimators': trial.suggest_int('n_estimators', 100, 1000),
+            'n_estimators': trial.suggest_int('n_estimators', 100, 600),  # tightened
         }
-        model = xgb.XGBClassifier(**params)
-        model.fit(X_train, y_train)
-        return roc_auc_score(y_val, model.predict_proba(X_val)[:, 1])  # was 'weighted'
+        cv = TimeSeriesSplit(n_splits=5)                                   # <-- changed
+        fold_scores = []
+
+        for fold, (train_idx, val_idx) in enumerate(cv.split(X_train, y_train)):
+            X_fold_train, X_fold_val = X_train.iloc[train_idx], X_train.iloc[val_idx]
+            y_fold_train, y_fold_val = y_train.iloc[train_idx], y_train.iloc[val_idx]
+
+            model = xgb.XGBClassifier(**params, early_stopping_rounds=20)
+            model.fit(
+                X_fold_train, y_fold_train,
+                eval_set=[(X_fold_val, y_fold_val)],
+                verbose=False
+            )
+            score = roc_auc_score(y_fold_val, model.predict_proba(X_fold_val)[:, 1])
+            fold_scores.append(score)
+
+            trial.report(np.mean(fold_scores), fold)
+            if trial.should_prune():
+                raise optuna.exceptions.TrialPruned()
+
+        return np.mean(fold_scores) - np.std(fold_scores)
 
     @staticmethod
     def objective_svm(trial, X_train, y_train, X_val, y_val):
@@ -198,7 +239,7 @@ class Ensemble():
             sampler = optuna.samplers.TPESampler(seed=42)
             study = optuna.create_study(direction='maximize', sampler=sampler)
             study.optimize(
-                lambda trial: objective(trial, X_train, y_train, X_val, y_val),
+                lambda trial: objective(trial, X_train, y_train),
                 n_trials=n_trials
             )
             results[name] = study.best_params
