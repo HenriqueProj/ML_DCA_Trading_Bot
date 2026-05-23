@@ -10,7 +10,7 @@ from execution import ExecutionLayer
 from sklearn.dummy import DummyClassifier
 import numpy as np
 import pandas as pd
-
+import os
 
 # ── helpers ────────────────────────────────────────────────────────────────────
 
@@ -83,51 +83,6 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
     _, train_conf = model.predict_with_confidence(X_train)
     _, test_conf  = model.predict_with_confidence(X_test)
 
-    # ── Confidence plots ──────────────────────────────────────────────────────
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4))
-    axes[0].hist(train_conf, bins=40, alpha=0.6,
-                 label=f'Train (mean={train_conf.mean():.3f})', color='steelblue')
-    axes[0].hist(test_conf,  bins=40, alpha=0.6,
-                 label=f'Test  (mean={test_conf.mean():.3f})',  color='coral')
-    axes[0].axvline(0.5, color='gray', linestyle='--', linewidth=1, label='Random (50%)')
-    axes[0].set_title(f'Confidence distribution – fold {fold_label}')
-    axes[0].set_xlabel('Max class probability')
-    axes[0].legend()
-
-    for cls, label, color in zip([0, 1], ['Down', 'Up'], ['coral', 'steelblue']):
-        mask = model.predict(X_train) == cls
-        if mask.sum() > 0:
-            axes[1].hist(train_conf[mask], bins=30, alpha=0.5,
-                         label=f'Train {label}', color=color)
-    axes[1].set_title('Train confidence by predicted class')
-    axes[1].set_xlabel('Confidence')
-    axes[1].legend()
-
-    for cls, label, color in zip([0, 1], ['Down', 'Up'], ['coral', 'steelblue']):
-        mask = pred_test == cls
-        if mask.sum() > 0:
-            axes[2].hist(test_conf[mask], bins=30, alpha=0.6, label=label, color=color)
-    axes[2].set_title('Test confidence by predicted class')
-    axes[2].set_xlabel('Confidence')
-    axes[2].legend()
-
-    plt.tight_layout()
-    plt.savefig(f'Data/confidence_diagnostic_fold{fold_label}.png', dpi=150)
-    plt.close(fig)
-
-    # ── Confusion matrices ────────────────────────────────────────────────────
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
-    for ax, (X, y, title) in zip(axes, [
-        (X_train, y_train, 'Train'), (X_test, y_test, 'Test')
-    ]):
-        cm = confusion_matrix(y, model.predict(X))
-        disp = ConfusionMatrixDisplay(cm, display_labels=['Down', 'Up'])
-        disp.plot(ax=ax, colorbar=False)
-        ax.set_title(f'{title} confusion matrix – fold {fold_label}')
-    plt.tight_layout()
-    plt.savefig(f'Data/confusion_matrix_fold{fold_label}.png', dpi=150)
-    plt.close(fig)
-
     print("\n── Label distribution check ──")
     print("Train:", dict(y_train.value_counts(normalize=True).sort_index().round(3)))
     print("Test: ", dict(y_test.value_counts(normalize=True).sort_index().round(3)))
@@ -161,7 +116,7 @@ def simulate_portfolio_walk_forward():
 
     all_scores: list[dict] = []   # ← collects one dict per fold
 
-    for fold in range(2, 6):
+    for fold in range(3, 6):
         print(f"\n{'#'*60}")
         print(f"  WALK-FORWARD  fold {fold}/5")
         print(f"{'#'*60}")
@@ -230,7 +185,7 @@ def run(mode: str):
         "importances"      - print feature importances
     """
     if mode == "train":
-        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=14)
+        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True)
 
         ensemble = Ensemble(
             X=splits['train']['X'],
@@ -250,6 +205,98 @@ def run(mode: str):
             ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"])
             full_diagnostic(ensemble, splits)
  
+    elif mode == "sweep_horizons_walk_forward":
+        horizons = [1, 5, 7, 14, 21, 30, 60]
+        summary_rows = []   # one row per (horizon, fold)
+
+        for horizon in horizons:
+            print(f"\n{'='*70}")
+            print(f"  HORIZON = {horizon} days")
+            print(f"{'='*70}")
+
+            # Re-generate data with this horizon's labels and save to CSV
+            DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon)
+
+            # Load the FULL dataset so split_data_kfold can re-partition freely
+            X, y, X_with_metadata = DataLayer.load_data_csvs()   # ← was the broken block
+
+
+            horizon_scores = []
+
+            for fold in range(3, 6):
+                print(f"\n  -- Fold {fold}/5  (horizon={horizon}) --")
+
+                current_split = DataLayer.split_data_kfold(
+                    X, y, X_with_metadata, fold=fold, k=5
+                )
+
+                model = Ensemble(
+                    X=current_split['train']['X'],
+                    y=current_split['train']['y'],
+                )
+
+                fold_scores = full_diagnostic(
+                    model, current_split,
+                    fold_label=f"h{horizon}_f{fold}"
+                )
+                fold_scores["fold"]    = fold
+                fold_scores["horizon"] = horizon
+                fold_scores["split"]   = "test"
+
+                horizon_scores.append(fold_scores)
+                summary_rows.append(fold_scores)
+
+            # Per-horizon mini summary
+            _print_score_table(
+                horizon_scores,
+                title=f"Horizon {horizon}d — walk-forward summary"
+            )
+
+        # ── Cross-horizon comparison table ────────────────────────────────────────
+        df = pd.DataFrame(summary_rows)
+        comparison = (
+            df.groupby("horizon")[["accuracy", "roc_auc", "mcc", "f1_up", "gap_pp"]]
+            .mean()
+            .round(4)
+        )
+        comparison.columns = [f"{c}_mean" for c in comparison.columns]
+
+        std_cols = (
+            df.groupby("horizon")[["accuracy", "roc_auc", "mcc"]]
+            .std()
+            .round(4)
+        )
+        std_cols.columns = [f"{c}_std" for c in std_cols.columns]
+
+        final = pd.concat([comparison, std_cols], axis=1).sort_values("roc_auc_mean", ascending=False)
+
+        print("\n" + "=" * 70)
+        print("  HORIZON COMPARISON  (averaged across folds, sorted by roc_auc)")
+        print("=" * 70)
+        print(final.to_string(float_format="{:.4f}".format))
+        print("=" * 70)
+
+        # ── Visual ────────────────────────────────────────────────────────────────
+        fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+        metrics = ["accuracy_mean", "roc_auc_mean", "mcc_mean"]
+        titles  = ["Accuracy", "ROC AUC", "MCC"]
+
+        for ax, col, title in zip(axes, metrics, titles):
+            std_col = col.replace("_mean", "_std") if col.replace("_mean", "_std") in final.columns else None
+            ax.bar(final.index.astype(str), final[col],
+                yerr=final[std_col] if std_col else None,
+                capsize=4, color="steelblue", alpha=0.8)
+            ax.axhline(0.5, color="gray", linestyle="--", linewidth=1)
+            ax.set_title(title)
+            ax.set_xlabel("Horizon (days)")
+            ax.set_ylabel(col)
+
+        plt.suptitle("Walk-forward performance by prediction horizon", fontsize=13)
+        plt.tight_layout()
+        plt.savefig("Data/horizon_sweep_walk_forward.png", dpi=150)
+        plt.close(fig)
+        print("\nSaved: Data/horizon_sweep_walk_forward.png")
+
     elif mode == "predict":
         splits = DataLayer.load_splits_from_csv()
         ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"])
@@ -293,6 +340,7 @@ def run(mode: str):
 Choose what to run by passing a mode string:
     "train"            - load fresh data, train, simulate, diagnostic
     "sweep_horizons"   - train + evaluate for horizons [1,5,7,14,21,30,60]
+    "sweep_horizons_walk_forward"  - walk-forward across ALL horizons + comparison table
     "predict"          - load saved splits + pretrained model, simulate, diagnostic
     "walk_forward"     - k-fold walk-forward portfolio simulation
     "grid_search"      - grid search DCA params, then simulate with best params
@@ -303,7 +351,8 @@ if __name__ == "__main__":
     run("train")
     #run("predict")
     #run("sweep_horizons")
-    run("walk_forward")
+    #run("sweep_horizons_walk_forward")
+    #run("walk_forward")
     #run("grid_search")
-    #run("tune")
+    run("tune")
     #run("importances")

@@ -268,7 +268,7 @@ class DataLayer:
         # TODO: Adapt to track sp500 companies
 
         # 4. Select top 25% volatile stocks using data up to split_date
-        selected_stocks = DataLayer.select_top_volatility_stocks(df, split_date, top_frac=0.25)
+        selected_stocks = DataLayer.select_top_volatility_stocks(df, split_date)
         df = df[df['Stock'].isin(selected_stocks)]
 
         return df
@@ -409,7 +409,7 @@ class DataLayer:
         return df
 
     # TODO: Adaptar ao desejado
-    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=7):
+    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=14):
         """
         Load and prepare the stock data for binary classification
         We'll predict if stock price goes up or down next day
@@ -429,7 +429,7 @@ class DataLayer:
         df = pd.concat(filtered_parts, ignore_index=True)
 
 
-        #df = DataLayer.top_volatility_stocks(df)
+        df = DataLayer.top_volatility_stocks(df)
         print(f"Rows before cleaning: {len(df)}")
         df = DataLayer.generate_features(df)
 
@@ -526,7 +526,7 @@ class DataLayer:
         return X, y, X_with_metadata
 
 
-    def select_top_volatility_stocks(df, split_date, top_frac=0.25):
+    def select_top_volatility_stocks(df, split_date, top_frac=0.5):
         """
         Select stocks with highest volatility (std of daily returns) 
         using data up to split_date.

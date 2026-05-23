@@ -17,8 +17,8 @@ def floor2(x):
     """Floor a value to 2 decimal places. Avoids investing fractions of cents """
     return math.floor(x * 100) / 100
 
-def calculate_tranches_no(confidence, conf_low=0.6, conf_high=0.9,
-                           tranches_low=5, tranches_mid=4, tranches_high=3):
+def calculate_tranches_no(confidence, conf_low, conf_high,
+                           tranches_low, tranches_mid, tranches_high):
     if confidence < conf_low:
         return tranches_low
     if confidence < conf_high:
