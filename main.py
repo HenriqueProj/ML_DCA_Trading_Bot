@@ -154,7 +154,7 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
 
 # ── walk-forward ───────────────────────────────────────────────────────────────
 
-def simulate_portfolio_walk_forward(graph_to_file):
+def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation):
     X, y, X_with_metadata = DataLayer.load_data_csvs()
 
     all_scores: list[dict] = []   # ← collects one dict per fold
@@ -180,6 +180,7 @@ def simulate_portfolio_walk_forward(graph_to_file):
             file=model_file,
             plots_dir=f'Data/Tests/fold_{fold}',
             graph_to_file=graph_to_file,
+            weighted_allocation=weighted_allocation
         )
 
         # ── per-fold diagnostic + score ───────────────────────────────────────
@@ -213,7 +214,7 @@ def simulate_portfolio_walk_forward(graph_to_file):
     print("\nSaved: Data/walk_forward_scores.png")
 
 
-def run(mode: str, top_frac=0.5, graph_to_file=True):
+def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
     """
     Choose what to run by passing a mode string:
 
@@ -235,7 +236,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True):
             X=splits['train']['X'],
             y=splits['train']['y'],
         )
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file)
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
         full_diagnostic(ensemble, splits)
 
     elif mode == "sweep_horizons":
@@ -246,7 +247,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True):
                 X=splits['train']['X'],
                 y=splits['train']['y'],
             )
-            ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file)
+            ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
             full_diagnostic(ensemble, splits)
  
     elif mode == "sweep_horizons_walk_forward":
@@ -343,7 +344,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True):
 
     elif mode == "predict":
         splits = DataLayer.load_splits_from_csv()
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file)
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
         full_diagnostic(Ensemble(), splits)
 
     elif mode == "walk_forward":
@@ -352,7 +353,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True):
     elif mode == "grid_search":
         splits = DataLayer.load_splits_from_csv()
         best_params, _ = ExecutionLayer.grid_search_dca_params(splits["test"]["X_with_metadata"])
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], dca_params=best_params, graph_to_file=graph_to_file)
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], dca_params=best_params, graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
  
     elif mode == "tune":
         n_trials = 30   # ← change number of trials here
