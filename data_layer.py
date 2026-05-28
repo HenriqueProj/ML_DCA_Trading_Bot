@@ -258,7 +258,7 @@ class DataLayer:
         return splits
 
 
-    def top_volatility_stocks(df):
+    def top_volatility_stocks(df, top_frac):
         unique_dates = df['Date'].sort_values().unique()
         split_idx = int(len(unique_dates) * (1 - DataLayer.TEST_SIZE))
         split_date = unique_dates[split_idx]
@@ -267,8 +267,8 @@ class DataLayer:
 
         # TODO: Adapt to track sp500 companies
 
-        # 4. Select top 25% volatile stocks using data up to split_date
-        selected_stocks = DataLayer.select_top_volatility_stocks(df, split_date)
+        # 4. Select top {top_frac}% volatile stocks using data up to split_date
+        selected_stocks = DataLayer.select_top_volatility_stocks(df, split_date, top_frac)
         df = df[df['Stock'].isin(selected_stocks)]
 
         return df
@@ -277,25 +277,28 @@ class DataLayer:
     def generate_features_for_stock(df):
         # NOTE: Features removed because low feature importance scores
         # Or not used for now (TODO: if readded, add in list of features!!!)
-        if len(df) < 60:
+        if len(df) < 200:
             return df
         
         df = df.copy()
         # ============= TREND INDICATORS =============
         # Simple Moving Averages
-        df['SMA_10'] = ta.sma(df['Close'], length=10)
         df['SMA_20'] = ta.sma(df['Close'], length=20)
         df['SMA_50'] = ta.sma(df['Close'], length=50)
-        
+        df['SMA_200'] = ta.sma(df['Close'], length=200)
+
         # Exponential Moving Averages
         df['EMA_12'] = ta.ema(df['Close'], length=12)
         df['EMA_26'] = ta.ema(df['Close'], length=26)
-        df['EMA_20'] = ta.ema(df['Close'], length=20)
-        
+        df['EMA_200'] = ta.ema(df['Close'], length=200)
+
         # Moving Average Crossovers (features)
         df['SMA_20_50_ratio'] = df['SMA_20'] / df['SMA_50']  # Golden/Death cross indicator
+        df['SMA_50_200_ratio'] = df['SMA_50'] / df['SMA_200']
+
         df['EMA_12_26_ratio'] = df['EMA_12'] / df['EMA_26']  # MACD without smoothing
-        
+        df['EMA_50_200_ratio'] = ta.ema(df['Close'], length=50) / df['EMA_200']
+
         # ============= MOMENTUM INDICATORS =============
         # RSI
         df['RSI_7'] = ta.rsi(df['Close'], length=7)  # Shorter period RSI
@@ -311,7 +314,7 @@ class DataLayer:
         df = pd.concat([df, macd], axis=1)  # Adds MACD_12_26_9, MACDs_12_26_9, MACDh_12_26_9
         
         # Additional MACD features
-        df['MACD_histogram'] = df['MACDh_12_26_9']
+        #df['MACD_histogram'] = df['MACDh_12_26_9']
         df['MACD_signal_diff'] = df['MACD_12_26_9'] - df['MACDs_12_26_9']
         df['MACD_histogram_change'] = df['MACDh_12_26_9'].diff()
         
@@ -333,9 +336,10 @@ class DataLayer:
         
         # ============= VOLUME INDICATORS =============
         # On-Balance Volume (OBV)
-        df['OBV'] = ta.obv(df['Close'], df['Volume'])
-        df['OBV_EMA'] = ta.ema(df['OBV'], length=20)  # Smoothed OBV
-        df['OBV_ratio'] = df['OBV'] / df['OBV_EMA']  # OBV momentum
+        #df['OBV'] = ta.obv(df['Close'], df['Volume'])
+        obv = ta.obv(df['Close'], df['Volume'])
+        df['OBV_EMA'] = ta.ema(obv, length=20)  # Smoothed OBV
+        df['OBV_ratio'] = obv / df['OBV_EMA']  # OBV momentum
         
         # Volume indicators
         df['Volume_SMA'] = ta.sma(df['Volume'], length=20)
@@ -353,8 +357,8 @@ class DataLayer:
         df = pd.concat([df, adx], axis=1)  # Adds ADX_14, DMP_14, DMN_14
         
         # DMI features
-        df['DMI_diff'] = df['DMP_14'] - df['DMN_14']  # Directional difference
-        df['DMI_strength'] = (df['DMP_14'] + df['DMN_14']) / 2  # Average directional strength
+        #df['DMI_diff'] = df['DMP_14'] - df['DMN_14']  # Directional difference
+        #df['DMI_strength'] = (df['DMP_14'] + df['DMN_14']) / 2  # Average directional strength
         
         
         # ============= PRICE-BASED FEATURES =============
@@ -409,7 +413,7 @@ class DataLayer:
         return df
 
     # TODO: Adaptar ao desejado
-    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=14):
+    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=14, top_frac=0.5):
         """
         Load and prepare the stock data for binary classification
         We'll predict if stock price goes up or down next day
@@ -429,7 +433,7 @@ class DataLayer:
         df = pd.concat(filtered_parts, ignore_index=True)
 
 
-        df = DataLayer.top_volatility_stocks(df)
+        df = DataLayer.top_volatility_stocks(df, top_frac)
         print(f"Rows before cleaning: {len(df)}")
         df = DataLayer.generate_features(df)
 
@@ -443,12 +447,13 @@ class DataLayer:
 
         feature_columns = [
             # Price-based
-            'Returns', 'Volume_Change', 'High-Low', 'Close-Open',  # + Volume_Change
+            'Returns', 'Volume_Change', 'High-Low', 'Close-Open',
 
             # Moving Averages
-            'SMA_20', 'SMA_50',
-            'EMA_12', 'EMA_20', 'EMA_26',
-            'SMA_20_50_ratio', 'EMA_12_26_ratio',
+            'SMA_20', 'SMA_50', 'SMA_200',
+            'EMA_12', 'EMA_26', 'EMA_200',
+            'SMA_20_50_ratio', 'SMA_50_200_ratio', 
+            'EMA_12_26_ratio', 'EMA_50_200_ratio', 
 
             # Momentum
             'RSI_14', 'RSI_7',
@@ -457,25 +462,25 @@ class DataLayer:
 
             # MACD
             'MACD_12_26_9', 'MACDs_12_26_9', 'MACDh_12_26_9',
-            'MACD_signal_diff', 'MACD_histogram_change',  # + MACD_signal_diff
+            'MACD_signal_diff', 'MACD_histogram_change', 
 
             # Volatility
-            'ATR_14', 'ATR_7', 'ATR_percent',  # + ATR_percent
-            'BB_position', 'BB_width',
+            'ATR_14', 'ATR_7', 'ATR_percent',
+            'BB_width',
             'BBP_20_2.0_2.0',
 
             # Volume
-            'OBV', 'OBV_ratio',
+            'OBV_ratio',
             'Volume_ratio', 'Volume_ROC',
-            # removed: Volume_price_trend, OBV_price_trend (never generated)
 
             # DMI/ADX
             'ADX_14', 'DMP_14', 'DMN_14',
-            'DMI_diff', 'DMI_strength'
+            #'DMI_diff', 'DMI_strength'
         ]
 
         
         # Add lag features for key indicators
+        """
         for lag in [1, 2, 3, 5]:
             df[f'Returns_lag_{lag}'] = df.groupby('Stock')['Returns'].shift(lag)
             df[f'RSI_lag_{lag}'] = df.groupby('Stock')['RSI_14'].shift(lag)
@@ -484,7 +489,7 @@ class DataLayer:
             #df[f'ATR_lag_{lag}'] = df['ATR_percent'].shift(lag)
             feature_columns.extend([f'Returns_lag_{lag}', f'RSI_lag_{lag}', 
                                 f'BB_position_lag_{lag}'])
-    
+        """
 
         # Clean the data
         print("Cleaning data...")
@@ -526,7 +531,7 @@ class DataLayer:
         return X, y, X_with_metadata
 
 
-    def select_top_volatility_stocks(df, split_date, top_frac=0.5):
+    def select_top_volatility_stocks(df, split_date, top_frac):
         """
         Select stocks with highest volatility (std of daily returns) 
         using data up to split_date.

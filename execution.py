@@ -332,7 +332,7 @@ class ExecutionLayer:
         }
         return best_dca_params, results_df
         
-    def simulate_portfolio(df_, start_date=None, end_date=None, dca_params=None, file='ensemble.joblib',  plots_dir='Data'):
+    def simulate_portfolio(df_, start_date=None, end_date=None, dca_params=None, file='ensemble.joblib',  plots_dir='Data', graph_to_file=True):
         if dca_params is None:
             dca_params = {
                 'conf_low': 0.55, 'conf_high': 0.75,
@@ -631,9 +631,13 @@ class ExecutionLayer:
         ax.plot(unique_dates, portfolio, label="Portfolio")
         ax.plot(unique_dates, sp_prices, label="S&P")
         ax.legend()
-        fig.savefig(f'{plots_dir}/portfolio_vs_sp500.png')
+
+        if(graph_to_file):
+            fig.savefig(f'{plots_dir}/portfolio_vs_sp500.png')
+        else:
+            plt.show()
         plt.close(fig)
-        plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices,
-                                 save_path=f'{plots_dir}/entries_exits_vs_sp.png')
+        #plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices,
+        #                         save_path=f'{plots_dir}/entries_exits_vs_sp.png')
         
         return capital

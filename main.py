@@ -111,7 +111,7 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
 
 # ── walk-forward ───────────────────────────────────────────────────────────────
 
-def simulate_portfolio_walk_forward():
+def simulate_portfolio_walk_forward(graph_to_file):
     X, y, X_with_metadata = DataLayer.load_data_csvs()
 
     all_scores: list[dict] = []   # ← collects one dict per fold
@@ -136,6 +136,7 @@ def simulate_portfolio_walk_forward():
             current_split['test']['X_with_metadata'],
             file=model_file,
             plots_dir=f'Data/Tests/fold_{fold}',
+            graph_to_file=graph_to_file,
         )
 
         # ── per-fold diagnostic + score ───────────────────────────────────────
@@ -169,7 +170,7 @@ def simulate_portfolio_walk_forward():
     print("\nSaved: Data/walk_forward_scores.png")
 
 
-def run(mode: str):
+def run(mode: str, top_frac=0.5, graph_to_file=True):
     """
     Choose what to run by passing a mode string:
 
@@ -185,24 +186,24 @@ def run(mode: str):
         "importances"      - print feature importances
     """
     if mode == "train":
-        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True)
+        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac)
 
         ensemble = Ensemble(
             X=splits['train']['X'],
             y=splits['train']['y'],
         )
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"])
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file)
         full_diagnostic(ensemble, splits)
 
     elif mode == "sweep_horizons":
         for horizon in [1, 5, 7, 14, 21, 30, 60]:
-            splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon)
+            splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon, top_frac=top_frac)
 
             ensemble = Ensemble(
                 X=splits['train']['X'],
                 y=splits['train']['y'],
             )
-            ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"])
+            ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file)
             full_diagnostic(ensemble, splits)
  
     elif mode == "sweep_horizons_walk_forward":
@@ -215,7 +216,7 @@ def run(mode: str):
             print(f"{'='*70}")
 
             # Re-generate data with this horizon's labels and save to CSV
-            DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon)
+            DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon, top_frac=top_frac)
 
             # Load the FULL dataset so split_data_kfold can re-partition freely
             X, y, X_with_metadata = DataLayer.load_data_csvs()   # ← was the broken block
@@ -299,16 +300,16 @@ def run(mode: str):
 
     elif mode == "predict":
         splits = DataLayer.load_splits_from_csv()
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"])
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file)
         full_diagnostic(Ensemble(), splits)
 
     elif mode == "walk_forward":
-        simulate_portfolio_walk_forward()
+        simulate_portfolio_walk_forward(graph_to_file)
  
     elif mode == "grid_search":
         splits = DataLayer.load_splits_from_csv()
         best_params, _ = ExecutionLayer.grid_search_dca_params(splits["test"]["X_with_metadata"])
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], dca_params=best_params)
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], dca_params=best_params, graph_to_file=graph_to_file)
  
     elif mode == "tune":
         n_trials = 30   # ← change number of trials here
@@ -348,7 +349,7 @@ Choose what to run by passing a mode string:
     "importances"      - print feature importances
 """
 if __name__ == "__main__":
-    run("train")
+    #run("train")
     #run("predict")
     #run("sweep_horizons")
     #run("sweep_horizons_walk_forward")

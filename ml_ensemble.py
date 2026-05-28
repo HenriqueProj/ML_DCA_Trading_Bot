@@ -28,7 +28,7 @@ class Ensemble():
 
     def create_train_model(self, X,y, file='ensemble.joblib'):
         # TODO: Ver (e adicionar) parametros, etc...
-        """
+        
         svm_model = make_pipeline(
             StandardScaler(),  # SVM requires scaled features!
             svm.SVC(
@@ -36,19 +36,18 @@ class Ensemble():
                 probability=True,
                 random_state=42,
                 decision_function_shape='ovr',
-                #class_weight='balanced',
-                max_iter=5000,          # stop earlier
+                max_iter=1000,          # stop earlier
                 
                 #Tuned
-                #C=7.5,
+                #C=12.453242690176948, 
+                #gamma='scale', 
+                #max_iter=709,
 
-                #verbose=2,
                 # PERFORMANCE
-                #shrinking=False         # Sugerido pelo output do modelo
                 cache_size=4000,       # default is 200MB
             )
         )
-        """
+        
         #scale_pos_weight = (y == 0).sum() / (y == 1).sum()
         xgb_model = xgb.XGBClassifier(
             # Fixed parameters
@@ -75,8 +74,8 @@ class Ensemble():
         )
 
         ensemble = VotingClassifier(
-            #estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
-            estimators=[('rf', rf_model), ('xgb', xgb_model)],
+            estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
+            #estimators=[('rf', rf_model), ('xgb', xgb_model)],
             voting='soft',  
             # PERFORMANCE
             #n_jobs=-1
@@ -212,26 +211,42 @@ class Ensemble():
         return np.mean(fold_scores) - np.std(fold_scores)
 
     @staticmethod
-    def objective_svm(trial, X_train, y_train, X_val, y_val):
+    def objective_svm(trial, X_train, y_train):
         params = {
             'kernel': 'rbf',
             'probability': True,
             'random_state': 42,
-            'cache_size': 1000,
+            'cache_size': 4000,
             'C': trial.suggest_float('C', 1e-3, 100, log=True),
             'gamma': trial.suggest_categorical('gamma', ['scale', 'auto']),
-            'max_iter': trial.suggest_int('max_iter', 1000, 7500),
+            'max_iter': trial.suggest_int('max_iter', 500, 1500),
         }
-        model = make_pipeline(StandardScaler(), svm.SVC(**params))
-        model.fit(X_train, y_train)
-        return roc_auc_score(y_val, model.predict_proba(X_val)[:, 1])  # was 'weighted'
+        cv = TimeSeriesSplit(n_splits=5)                                   # <-- changed
+        fold_scores = []
+
+        for fold, (train_idx, val_idx) in enumerate(cv.split(X_train, y_train)):
+            X_fold_train, X_fold_val = X_train.iloc[train_idx], X_train.iloc[val_idx]
+            y_fold_train, y_fold_val = y_train.iloc[train_idx], y_train.iloc[val_idx]
+
+            model = make_pipeline(StandardScaler(), svm.SVC(**params))
+            model.fit(
+                X_fold_train, y_fold_train,
+            )
+            score = roc_auc_score(y_fold_val, model.predict_proba(X_fold_val)[:, 1])
+            fold_scores.append(score)
+
+            trial.report(np.mean(fold_scores), fold)
+            if trial.should_prune():
+                raise optuna.exceptions.TrialPruned()
+
+        return np.mean(fold_scores) - np.std(fold_scores)
 
     def tune(self, X_train, y_train, X_val, y_val, n_trials=30, models=['xgb','svm','rf']):
         results = {}
         for name, objective in [
-            ('xgb', self.objective_xgb),
-            ('rf', self.objective_rf),
-            #('svm', self.objective_svm)
+            #('xgb', self.objective_xgb),
+            #('rf', self.objective_rf),
+            ('svm', self.objective_svm)
         ]:
             if name not in models:
                 continue
