@@ -121,14 +121,9 @@ class DataLayer:
         validation_data = test_data[test_data['Date'] <= split_test_date]
         test_data = test_data[test_data['Date'] > split_test_date]
         
-        # Columns
-        feature_columns = X.columns.tolist()
-        metadata_columns = ['Stock', 'Date', 'Open', 'Close']
-        all_columns = metadata_columns + feature_columns
-        
         # Separate features, metadata, and target for each split
         feature_columns = X.columns.tolist()
-        metadata_columns = ['Stock', 'Date', 'Open', 'Close']
+        metadata_columns = ['Stock', 'Date', 'Open', 'Close', 'Volume']
 
         all_columns = metadata_columns + feature_columns
         splits = {
@@ -186,7 +181,7 @@ class DataLayer:
         train_data = data[data['Date'] < test_start_date]
 
         feature_columns  = X.columns.tolist()
-        metadata_columns = ['Stock', 'Date', 'Open', 'Close']
+        metadata_columns = ['Stock', 'Date', 'Open', 'Close', 'Volume']
         all_columns      = metadata_columns + feature_columns
 
         def make_split(df):
@@ -496,7 +491,7 @@ class DataLayer:
         df = DataLayer.clean_data(df)
         print(f"Rows after data cleaning: {len(df)}", flush=True)
 
-        metadata = df[['Stock', 'Date', 'Open', 'Close']]
+        metadata = df[['Stock', 'Date', 'Open', 'Close', 'Volume']]
         X = df[feature_columns]
         y = df['Target']
         

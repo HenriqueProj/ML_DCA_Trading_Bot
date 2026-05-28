@@ -10,7 +10,7 @@ from execution import ExecutionLayer
 from sklearn.dummy import DummyClassifier
 import numpy as np
 import pandas as pd
-import os
+
 
 # ── helpers ────────────────────────────────────────────────────────────────────
 
@@ -82,6 +82,49 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
 
     _, train_conf = model.predict_with_confidence(X_train)
     _, test_conf  = model.predict_with_confidence(X_test)
+
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+
+    axes[0].hist(train_conf, bins=40, alpha=0.6, label=f'Train (mean={train_conf.mean():.3f})', color='steelblue')
+    axes[0].hist(test_conf,  bins=40, alpha=0.6, label=f'Test  (mean={test_conf.mean():.3f})',  color='coral')
+    axes[0].axvline(0.5, color='gray', linestyle='--', linewidth=1, label='Random (50%)')  # was 33%
+    axes[0].set_title('Confidence distribution: train vs test')
+    axes[0].set_xlabel('Max class probability')
+    axes[0].legend()
+
+    # Train confidence by predicted class (binary)
+    for cls, label, color in zip([0, 1], ['Down', 'Up'], ['coral', 'steelblue']):
+        mask_train = model.predict(X_train) == cls
+        if mask_train.sum() > 0:
+            axes[1].hist(train_conf[mask_train], bins=30, alpha=0.5, label=f'Train {label}', color=color)
+    axes[1].set_title('Train confidence by predicted class')
+    axes[1].set_xlabel('Confidence')
+    axes[1].legend()
+
+    preds_test = model.predict(X_test)
+    for cls, label, color in zip([0, 1], ['Down', 'Up'], ['coral', 'steelblue']):
+        mask = preds_test == cls
+        if mask.sum() > 0:
+            axes[2].hist(test_conf[mask], bins=30, alpha=0.6, label=label, color=color)
+    axes[2].set_title('Test confidence by predicted class')
+    axes[2].set_xlabel('Confidence')
+    axes[2].legend()
+
+    plt.tight_layout()
+    plt.savefig('Data/confidence_diagnostic.png', dpi=150)
+
+    # Confusion matrix
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    for ax, (X, y, title) in zip(axes, [
+        (X_train, y_train, 'Train'), (X_test, y_test, 'Test')
+    ]):
+        cm = confusion_matrix(y, model.predict(X))
+        disp = ConfusionMatrixDisplay(cm, display_labels=['Down', 'Up'])  # was 3 labels
+        disp.plot(ax=ax, colorbar=False)
+        ax.set_title(f'{title} confusion matrix')
+    plt.tight_layout()
+    plt.savefig('Data/confusion_matrix_diagnostic.png', dpi=150)
+
 
     print("\n── Label distribution check ──")
     print("Train:", dict(y_train.value_counts(normalize=True).sort_index().round(3)))
