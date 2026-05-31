@@ -1,18 +1,18 @@
 import xgboost as xgb
 from sklearn.ensemble import RandomForestClassifier, VotingClassifier
 from sklearn import svm
-from sklearn.inspection import permutation_importance
 from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 from sklearn.utils.class_weight import compute_sample_weight
 
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import cross_val_score, StratifiedKFold, TimeSeriesSplit
+from sklearn.model_selection import cross_val_score, StratifiedKFold, TimeSeriesSplit, RandomizedSearchCV
+
+from scipy.stats import loguniform, randint, uniform
 
 import pandas as pd
 import numpy as np
 import joblib
-import optuna
 import os
 
 class Ensemble():
@@ -37,37 +37,27 @@ class Ensemble():
                 random_state=42,
                 decision_function_shape='ovr',
                 max_iter=1000,          # stop earlier
-                
-                #Tuned
-                #C=12.453242690176948, 
-                #gamma='scale', 
-                #max_iter=709,
-
-                # PERFORMANCE
                 cache_size=4000,       # default is 200MB
             )
         )
         
-        #scale_pos_weight = (y == 0).sum() / (y == 1).sum()
         xgb_model = xgb.XGBClassifier(
-            # Fixed parameters
             objective='binary:logistic',   # was multi:softprob
             eval_metric='logloss',         # was mlogloss
             random_state=42,
-            
-            # Parameters after tuning
-            #eta=0.08901076111384049, 
-            #max_depth=5, 
-            #subsample=0.8506069966101463, 
-            #colsample_bytree=0.9591349112959382, 
-            #min_child_weight=44, 
-            #reg_alpha=1.1561723493433793e-05, 
-            #reg_lambda=3.943408924694384e-08, 
-            #n_estimators=253
-            
-            # Default
-            max_depth=5
+            max_depth=5,
+
+            # Tuned
+            max_depth=4, 
+            eta=0.12189990201978707, 
+            min_child_weight=23, 
+            n_estimators=514, 
+            colsample_bytree=0.8702760468157122, 
+            reg_alpha=0.7871439837551527, 
+            reg_lambda=2.0964024058758635e-06, 
+            subsample=0.8639936184136716
         )   
+        
         rf_model = RandomForestClassifier(
             random_state=42,
             max_depth= 7, 
@@ -75,14 +65,10 @@ class Ensemble():
 
         ensemble = VotingClassifier(
             estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
-            #estimators=[('rf', rf_model), ('xgb', xgb_model)],
             voting='soft',  
-            # PERFORMANCE
-            #n_jobs=-1
         )
         ensemble.fit(X, y)
 
-        #os.makedirs(os.path.dirname(file), exist_ok=True)
         joblib.dump(ensemble, file)
 
         return ensemble
@@ -130,135 +116,82 @@ class Ensemble():
     # Add evaluate method for test set
     def evaluate(self, X_test, y_test):
         y_pred = self.predict(X_test)
-        accuracy = accuracy_score(y_test, y_pred)
-        return accuracy
-        
-    @staticmethod
-    def objective_rf(trial, X_train, y_train):
+        return accuracy_score(y_test, y_pred)
 
-        params = {
-            'random_state': 42,
-            'max_depth': trial.suggest_int('max_depth', 3, 10),
-            'n_estimators': trial.suggest_int('n_estimators', 100, 500),
-            'min_samples_split': trial.suggest_int('min_samples_split', 2, 20),
-            'min_samples_leaf': trial.suggest_int('min_samples_leaf', 1, 10),
-            'max_features': trial.suggest_categorical('max_features', ['sqrt', 'log2', 0.5]),
-            'class_weight': trial.suggest_categorical('class_weight', [None, 'balanced']),
-            'ccp_alpha': trial.suggest_float('ccp_alpha', 0.0, 0.01),
-        }
 
+    def tune(self, X_train, y_train, models=['xgb', 'svm', 'rf']):
         cv = TimeSeriesSplit(n_splits=5)
-        fold_scores = []
-
-        for fold, (train_idx, val_idx) in enumerate(cv.split(X_train, y_train)):
-            X_fold_train, X_fold_val = X_train.iloc[train_idx], X_train.iloc[val_idx]
-            y_fold_train, y_fold_val = y_train.iloc[train_idx], y_train.iloc[val_idx]
-
-            # Skip folds where validation set has only one class
-            if len(np.unique(y_fold_val)) < 2:
-                continue
-
-            model = RandomForestClassifier(**params)
-            model.fit(X_fold_train, y_fold_train)
-
-            score = roc_auc_score(y_fold_val, model.predict_proba(X_fold_val)[:, 1])
-            fold_scores.append(score)
-
-            trial.report(np.mean(fold_scores), fold)
-            if trial.should_prune():
-                raise optuna.exceptions.TrialPruned()
-
-        if not fold_scores:
-            raise optuna.exceptions.TrialPruned()
-
-        return np.mean(fold_scores) - np.std(fold_scores)
-
-    @staticmethod
-    def objective_xgb(trial, X_train, y_train):
-        params = {
-            'objective': 'binary:logistic',
-            'eval_metric': 'logloss',
-            'random_state': 42,
-            'eta': trial.suggest_float('eta', 0.01, 0.3, log=True),
-            'max_depth': trial.suggest_int('max_depth', 3, 5),            # tightened
-            'subsample': trial.suggest_float('subsample', 0.6, 1.0),
-            'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0),
-            'min_child_weight': trial.suggest_int('min_child_weight', 1, 50),
-            'alpha': trial.suggest_float('reg_alpha', 1e-8, 10.0, log=True),
-            'lambda': trial.suggest_float('reg_lambda', 1e-8, 10.0, log=True),
-            'n_estimators': trial.suggest_int('n_estimators', 100, 600),  # tightened
-        }
-        cv = TimeSeriesSplit(n_splits=5)                                   # <-- changed
-        fold_scores = []
-
-        for fold, (train_idx, val_idx) in enumerate(cv.split(X_train, y_train)):
-            X_fold_train, X_fold_val = X_train.iloc[train_idx], X_train.iloc[val_idx]
-            y_fold_train, y_fold_val = y_train.iloc[train_idx], y_train.iloc[val_idx]
-
-            model = xgb.XGBClassifier(**params, early_stopping_rounds=20)
-            model.fit(
-                X_fold_train, y_fold_train,
-                eval_set=[(X_fold_val, y_fold_val)],
-                verbose=False
-            )
-            score = roc_auc_score(y_fold_val, model.predict_proba(X_fold_val)[:, 1])
-            fold_scores.append(score)
-
-            trial.report(np.mean(fold_scores), fold)
-            if trial.should_prune():
-                raise optuna.exceptions.TrialPruned()
-
-        return np.mean(fold_scores) - np.std(fold_scores)
-
-    @staticmethod
-    def objective_svm(trial, X_train, y_train):
-        params = {
-            'kernel': 'rbf',
-            'probability': True,
-            'random_state': 42,
-            'cache_size': 4000,
-            'C': trial.suggest_float('C', 1e-3, 100, log=True),
-            'gamma': trial.suggest_categorical('gamma', ['scale', 'auto']),
-            'max_iter': trial.suggest_int('max_iter', 500, 1500),
-        }
-        cv = TimeSeriesSplit(n_splits=5)                                   # <-- changed
-        fold_scores = []
-
-        for fold, (train_idx, val_idx) in enumerate(cv.split(X_train, y_train)):
-            X_fold_train, X_fold_val = X_train.iloc[train_idx], X_train.iloc[val_idx]
-            y_fold_train, y_fold_val = y_train.iloc[train_idx], y_train.iloc[val_idx]
-
-            model = make_pipeline(StandardScaler(), svm.SVC(**params))
-            model.fit(
-                X_fold_train, y_fold_train,
-            )
-            score = roc_auc_score(y_fold_val, model.predict_proba(X_fold_val)[:, 1])
-            fold_scores.append(score)
-
-            trial.report(np.mean(fold_scores), fold)
-            if trial.should_prune():
-                raise optuna.exceptions.TrialPruned()
-
-        return np.mean(fold_scores) - np.std(fold_scores)
-
-    def tune(self, X_train, y_train, X_val, y_val, n_trials=30, models=['xgb','svm','rf']):
         results = {}
-        for name, objective in [
-            #('xgb', self.objective_xgb),
-            #('rf', self.objective_rf),
-            ('svm', self.objective_svm)
-        ]:
-            if name not in models:
-                continue
-            print(f"\nTuning {name}...")
-            sampler = optuna.samplers.TPESampler(seed=42)
-            study = optuna.create_study(direction='maximize', sampler=sampler)
-            study.optimize(
-                lambda trial: objective(trial, X_train, y_train),
-                n_trials=n_trials
+ 
+ 
+        if 'xgb' in models:
+            print("\nTuning xgb...", flush=True)
+            param_dist = {
+                'eta':              loguniform(0.01, 0.3),
+                'max_depth':        randint(3, 6),
+                'subsample':        uniform(0.6, 0.4),
+                'colsample_bytree': uniform(0.6, 0.4),
+                'min_child_weight': randint(1, 51),
+                'reg_alpha':        loguniform(1e-8, 10),
+                'reg_lambda':       loguniform(1e-8, 10),
+                'n_estimators':     randint(100, 601),
+            }
+            model = xgb.XGBClassifier(
+                objective='binary:logistic',
+                eval_metric='logloss',
+                random_state=42
             )
-            results[name] = study.best_params
-            print(f"{name} best params: {study.best_params}")
-            print(f"{name} best AUC_ROC: {study.best_value:.4f}", flush=True)
-        
+            search = RandomizedSearchCV(
+                model, param_dist,
+                cv=cv, scoring='roc_auc',
+                n_iter=50, random_state=42, n_jobs=-1, verbose=1
+            )
+            search.fit(X_train, y_train)
+            results['xgb'] = search.best_params_
+            print(f"xgb best params: {search.best_params_}")
+            print(f"xgb best AUC-ROC: {search.best_score_:.4f}")
+ 
+        if 'rf' in models:
+            print("\nTuning rf...", flush=True)
+            param_dist = {
+                'max_depth':        randint(3, 11),
+                'n_estimators':     randint(100, 501),
+                'min_samples_split': randint(2, 21),
+                'min_samples_leaf': randint(1, 11),
+                'max_features':     ['sqrt', 'log2', 0.5],
+                'class_weight':     [None, 'balanced'],
+                'ccp_alpha':        uniform(0.0, 0.01),
+            }
+            model = RandomForestClassifier(random_state=42)
+            search = RandomizedSearchCV(
+                model, param_dist,
+                cv=cv, scoring='roc_auc',
+                n_iter=50, random_state=42, n_jobs=-1, verbose=1
+            )
+            search.fit(X_train, y_train)
+            results['rf'] = search.best_params_
+            print(f"rf best params: {search.best_params_}")
+            print(f"rf best AUC-ROC: {search.best_score_:.4f}")
+ 
+        if 'svm' in models:
+            print("\nTuning svm...", flush=True)
+            pipe = make_pipeline(
+                StandardScaler(),
+                svm.SVC(kernel='rbf', probability=True, random_state=42, cache_size=4000)
+            )
+            param_dist = {
+                'svc__C':        loguniform(1e-3, 100),
+                'svc__gamma':    ['scale', 'auto'],
+                'svc__max_iter': [500, 800, 1200],
+            }
+            search = RandomizedSearchCV(
+                pipe, param_dist,
+                cv=cv, scoring='roc_auc',
+                n_iter=50, random_state=42, n_jobs=-1, verbose=1
+            )
+            search.fit(X_train, y_train)
+            results['svm'] = search.best_params_
+            print(f"svm best params: {search.best_params_}")
+            print(f"svm best AUC-ROC: {search.best_score_:.4f}")
+            
         return results

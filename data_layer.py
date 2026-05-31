@@ -294,6 +294,13 @@ class DataLayer:
         df['EMA_12_26_ratio'] = df['EMA_12'] / df['EMA_26']  # MACD without smoothing
         df['EMA_50_200_ratio'] = ta.ema(df['Close'], length=50) / df['EMA_200']
 
+        # ============= MA SLOPE & EXTENSION =============
+        # Long slopes to identify regimes
+        df['SMA_50_slope']  = df['SMA_50'].diff(10) / df['SMA_50'].shift(10)
+        df['SMA_200_slope'] = df['SMA_200'].diff(20) / df['SMA_200'].shift(20)
+        df['EMA_200_slope'] = df['EMA_200'].diff(20) / df['EMA_200'].shift(20)
+
+
         # ============= MOMENTUM INDICATORS =============
         # RSI
         df['RSI_7'] = ta.rsi(df['Close'], length=7)  # Shorter period RSI
@@ -357,8 +364,7 @@ class DataLayer:
         
         
         # ============= PRICE-BASED FEATURES =============
-        # Returns and volatility
-        # Create features
+
         df['Returns'] = df['Close'].pct_change()            # Daily returns
         df['Volume_Change'] = df['Volume'].pct_change()     # Volume change
         df['High-Low'] = (df['High'] - df['Low']) / df['Close']           # Daily range, normalized
@@ -442,7 +448,8 @@ class DataLayer:
 
         feature_columns = [
             # Price-based
-            'Returns', 'Volume_Change', 'High-Low', 'Close-Open',
+            'Returns', 'Volume_Change', 
+            #'High-Low', 'Close-Open',
 
             # Moving Averages
             'SMA_20', 'SMA_50', 'SMA_200',
@@ -450,14 +457,17 @@ class DataLayer:
             'SMA_20_50_ratio', 'SMA_50_200_ratio', 
             'EMA_12_26_ratio', 'EMA_50_200_ratio', 
 
+            'SMA_50_slope', 'SMA_200_slope', 'EMA_200_slope',
+
             # Momentum
-            'RSI_14', 'RSI_7',
+            'RSI_14',
             'STOCHk_14_3_3', 'STOCHd_14_3_3',
+            # 'RSI_7',
             # removed: Williams_%R (never generated)
 
-            # MACD
-            'MACD_12_26_9', 'MACDs_12_26_9', 'MACDh_12_26_9',
-            'MACD_signal_diff', 'MACD_histogram_change', 
+            # MACD (histogram)
+            'MACDh_12_26_9', 'MACD_histogram_change', 
+            # 'MACDs_12_26_9', 'MACD_signal_diff', 'MACD_12_26_9', 
 
             # Volatility
             'ATR_14', 'ATR_7', 'ATR_percent',
@@ -469,22 +479,22 @@ class DataLayer:
             'Volume_ratio', 'Volume_ROC',
 
             # DMI/ADX
-            'ADX_14', 'DMP_14', 'DMN_14',
+            'ADX_14', 'DMP_14', 
+            #'DMN_14',
             #'DMI_diff', 'DMI_strength'
         ]
 
         
         # Add lag features for key indicators
-        """
+        
         for lag in [1, 2, 3, 5]:
             df[f'Returns_lag_{lag}'] = df.groupby('Stock')['Returns'].shift(lag)
-            df[f'RSI_lag_{lag}'] = df.groupby('Stock')['RSI_14'].shift(lag)
-            df[f'BB_position_lag_{lag}'] = df.groupby('Stock')['BB_position'].shift(lag)
-            #df[f'Volume_ratio_lag_{lag}'] = df['Volume_ratio'].shift(lag)
-            #df[f'ATR_lag_{lag}'] = df['ATR_percent'].shift(lag)
-            feature_columns.extend([f'Returns_lag_{lag}', f'RSI_lag_{lag}', 
-                                f'BB_position_lag_{lag}'])
-        """
+            #df[f'RSI_lag_{lag}'] = df.groupby('Stock')['RSI_14'].shift(lag)
+            #df[f'BB_position_lag_{lag}'] = df.groupby('Stock')['BB_position'].shift(lag)
+
+            #feature_columns.extend([f'Returns_lag_{lag}', f'RSI_lag_{lag}', 
+            #                    f'BB_position_lag_{lag}'])
+            feature_columns.extend([f'Returns_lag_{lag}'])
 
         # Clean the data
         print("Cleaning data...")
