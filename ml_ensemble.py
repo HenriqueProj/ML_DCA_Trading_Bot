@@ -15,6 +15,9 @@ import numpy as np
 import joblib
 import os
 
+pd.set_option('display.max_colwidth', None)
+pd.set_option('display.max_columns', None)
+
 class Ensemble():
     def __init__(self, X=None, y=None, tune=False, file='ensemble.joblib'):
         if tune:
@@ -36,7 +39,8 @@ class Ensemble():
                 probability=True,
                 random_state=42,
                 decision_function_shape='ovr',
-                max_iter=1000,          # stop earlier
+                max_iter=1000,
+                #max_iter=2500,          # stop earlier
                 cache_size=4000,       # default is 200MB
             )
         )
@@ -48,19 +52,28 @@ class Ensemble():
             max_depth=5,
 
             # Tuned
-            max_depth=4, 
-            eta=0.12189990201978707, 
-            min_child_weight=23, 
-            n_estimators=514, 
-            colsample_bytree=0.8702760468157122, 
-            reg_alpha=0.7871439837551527, 
-            reg_lambda=2.0964024058758635e-06, 
-            subsample=0.8639936184136716
+            #max_depth=4, 
+            #eta=0.12189990201978707, 
+            #min_child_weight=23, 
+            #n_estimators=514, 
+            #colsample_bytree=0.8702760468157122, 
+            #reg_alpha=0.7871439837551527, 
+            #reg_lambda=2.0964024058758635e-06, 
+            #subsample=0.8639936184136716
         )   
         
         rf_model = RandomForestClassifier(
             random_state=42,
             max_depth= 7, 
+
+            # Tuned
+            #ccp_alpha=0.00034388521115218395, 
+            #class_weight='balanced', 
+            #max_depth=3, 
+            #max_features='log2', 
+            #min_samples_leaf=8, 
+            #min_samples_split=5, 
+            #n_estimators=101
         )
 
         ensemble = VotingClassifier(
@@ -122,7 +135,7 @@ class Ensemble():
     def tune(self, X_train, y_train, models=['xgb', 'svm', 'rf']):
         cv = TimeSeriesSplit(n_splits=5)
         results = {}
- 
+        scoring = ['average_precision', 'f1', 'roc_auc', 'balanced_accuracy']
  
         if 'xgb' in models:
             print("\nTuning xgb...", flush=True)
@@ -143,13 +156,21 @@ class Ensemble():
             )
             search = RandomizedSearchCV(
                 model, param_dist,
-                cv=cv, scoring='roc_auc',
+                cv=cv, scoring=scoring,
+                refit="f1",
                 n_iter=50, random_state=42, n_jobs=-1, verbose=1
             )
             search.fit(X_train, y_train)
-            results['xgb'] = search.best_params_
-            print(f"xgb best params: {search.best_params_}")
-            print(f"xgb best AUC-ROC: {search.best_score_:.4f}")
+            results = pd.DataFrame(search.cv_results_)
+
+            # Columns like: mean_test_f1, mean_test_roc_auc, mean_test_average_precision...
+            print(results[[
+                'mean_test_average_precision',
+                'mean_test_f1',
+                'mean_test_roc_auc',
+                'mean_test_balanced_accuracy',
+                'params'
+            ]].sort_values('mean_test_average_precision', ascending=False).to_string())
  
         if 'rf' in models:
             print("\nTuning rf...", flush=True)
@@ -165,13 +186,21 @@ class Ensemble():
             model = RandomForestClassifier(random_state=42)
             search = RandomizedSearchCV(
                 model, param_dist,
-                cv=cv, scoring='roc_auc',
+                cv=cv, scoring=scoring,
+                refit="f1",
                 n_iter=50, random_state=42, n_jobs=-1, verbose=1
             )
             search.fit(X_train, y_train)
-            results['rf'] = search.best_params_
-            print(f"rf best params: {search.best_params_}")
-            print(f"rf best AUC-ROC: {search.best_score_:.4f}")
+            results = pd.DataFrame(search.cv_results_)
+
+            # Columns like: mean_test_f1, mean_test_roc_auc, mean_test_average_precision...
+            print(results[[
+                'mean_test_average_precision',
+                'mean_test_f1',
+                'mean_test_roc_auc',
+                'mean_test_balanced_accuracy',
+                'params'
+            ]].sort_values('mean_test_average_precision', ascending=False).to_string())
  
         if 'svm' in models:
             print("\nTuning svm...", flush=True)
@@ -182,16 +211,24 @@ class Ensemble():
             param_dist = {
                 'svc__C':        loguniform(1e-3, 100),
                 'svc__gamma':    ['scale', 'auto'],
-                'svc__max_iter': [500, 800, 1200],
+                'svc__max_iter': randint(200, 3000),
             }
             search = RandomizedSearchCV(
                 pipe, param_dist,
-                cv=cv, scoring='roc_auc',
-                n_iter=50, random_state=42, n_jobs=-1, verbose=1
+                cv=cv, scoring=scoring,
+                refit="f1",
+                n_iter=10, random_state=42, verbose=1
             )
             search.fit(X_train, y_train)
-            results['svm'] = search.best_params_
-            print(f"svm best params: {search.best_params_}")
-            print(f"svm best AUC-ROC: {search.best_score_:.4f}")
+            results = pd.DataFrame(search.cv_results_)
+
+            # Columns like: mean_test_f1, mean_test_roc_auc, mean_test_average_precision...
+            print(results[[
+                'mean_test_average_precision',
+                'mean_test_f1',
+                'mean_test_roc_auc',
+                'mean_test_balanced_accuracy',
+                'params'
+            ]].sort_values('mean_test_average_precision', ascending=False).to_string())
             
         return results
