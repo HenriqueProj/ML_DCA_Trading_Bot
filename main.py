@@ -313,7 +313,8 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
         ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], dca_params=best_params, graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
  
     elif mode == "tune":
-        splits = DataLayer.load_splits_from_csv()
+        # Tuning now doesnt require training
+        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac)
         Ensemble(tune=True).tune(
             splits["train"]["X"], splits["train"]["y"],
         )
@@ -347,7 +348,7 @@ Choose what to run by passing a mode string:
     "importances"      - print feature importances
 """
 if __name__ == "__main__":
-    run("train")
+    #run("train")
     #run("predict")
     #run("sweep_horizons")
     #run("sweep_horizons_walk_forward")

@@ -39,9 +39,13 @@ class Ensemble():
                 probability=True,
                 random_state=42,
                 decision_function_shape='ovr',
-                max_iter=1000,
-                #max_iter=2500,          # stop earlier
-                cache_size=4000,       # default is 200MB
+
+                #Tuned
+                max_iter=1034,
+                C=0.0053979568559964445,
+                gamma=0.029914693021302164,
+
+                cache_size=1000,       # default is 200MB
             )
         )
         
@@ -49,37 +53,39 @@ class Ensemble():
             objective='binary:logistic',   # was multi:softprob
             eval_metric='logloss',         # was mlogloss
             random_state=42,
-            max_depth=5,
+            #max_depth=5,
 
             # Tuned
-            #max_depth=4, 
-            #eta=0.12189990201978707, 
-            #min_child_weight=23, 
-            #n_estimators=514, 
-            #colsample_bytree=0.8702760468157122, 
-            #reg_alpha=0.7871439837551527, 
-            #reg_lambda=2.0964024058758635e-06, 
-            #subsample=0.8639936184136716
+            max_depth=4, 
+            eta=0.12189990201978707, 
+            min_child_weight=23, 
+            n_estimators=514, 
+            colsample_bytree=0.8702760468157122, 
+            reg_alpha=0.7871439837551527, 
+            reg_lambda=2.0964024058758635e-06, 
+            subsample=0.8639936184136716
         )   
         
         rf_model = RandomForestClassifier(
             random_state=42,
-            max_depth= 7, 
+            class_weight='balanced', 
+            #max_depth= 7, 
 
             # Tuned
-            #ccp_alpha=0.00034388521115218395, 
-            #class_weight='balanced', 
-            #max_depth=3, 
-            #max_features='log2', 
-            #min_samples_leaf=8, 
-            #min_samples_split=5, 
-            #n_estimators=101
+            max_depth=10, 
+            max_features=0.5, 
+            min_samples_leaf=7, 
+            min_samples_split=6, 
+            n_estimators=198
         )
 
         ensemble = VotingClassifier(
             estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
+            #estimators=[('rf', rf_model), ('xgb', xgb_model)],
+            
             voting='soft',  
         )
+        
         ensemble.fit(X, y)
 
         joblib.dump(ensemble, file)
@@ -133,7 +139,8 @@ class Ensemble():
 
 
     def tune(self, X_train, y_train, models=['xgb', 'svm', 'rf']):
-        cv = TimeSeriesSplit(n_splits=5)
+    #def tune(self, X_train, y_train, models=['svm']):
+        cv = TimeSeriesSplit(n_splits=5, gap=15) # Gap = horizon + 1
         results = {}
         scoring = ['average_precision', 'f1', 'roc_auc', 'balanced_accuracy']
  
@@ -141,7 +148,7 @@ class Ensemble():
             print("\nTuning xgb...", flush=True)
             param_dist = {
                 'eta':              loguniform(0.01, 0.3),
-                'max_depth':        randint(3, 6),
+                'max_depth':        randint(3, 5),
                 'subsample':        uniform(0.6, 0.4),
                 'colsample_bytree': uniform(0.6, 0.4),
                 'min_child_weight': randint(1, 51),
@@ -175,20 +182,21 @@ class Ensemble():
         if 'rf' in models:
             print("\nTuning rf...", flush=True)
             param_dist = {
-                'max_depth':        randint(3, 11),
+                'max_depth':        randint(3, 10),
                 'n_estimators':     randint(100, 501),
                 'min_samples_split': randint(2, 21),
-                'min_samples_leaf': randint(1, 11),
+                'min_samples_leaf': randint(3, 11),
                 'max_features':     ['sqrt', 'log2', 0.5],
-                'class_weight':     [None, 'balanced'],
-                'ccp_alpha':        uniform(0.0, 0.01),
             }
-            model = RandomForestClassifier(random_state=42)
+            model = RandomForestClassifier(
+                class_weight='balanced',
+                random_state=42
+            )
             search = RandomizedSearchCV(
                 model, param_dist,
                 cv=cv, scoring=scoring,
-                refit="f1",
-                n_iter=50, random_state=42, n_jobs=-1, verbose=1
+                refit="roc_auc",
+                n_iter=30, random_state=42, n_jobs=-1, verbose=1
             )
             search.fit(X_train, y_train)
             results = pd.DataFrame(search.cv_results_)
@@ -206,18 +214,18 @@ class Ensemble():
             print("\nTuning svm...", flush=True)
             pipe = make_pipeline(
                 StandardScaler(),
-                svm.SVC(kernel='rbf', probability=True, random_state=42, cache_size=4000)
+                svm.SVC(kernel='rbf', probability=True, random_state=42, cache_size=1000)
             )
             param_dist = {
-                'svc__C':        loguniform(1e-3, 100),
-                'svc__gamma':    ['scale', 'auto'],
-                'svc__max_iter': randint(200, 3000),
+                'svc__C':        loguniform(1e-3, 1000),
+                'svc__gamma':    loguniform(1e-4, 10),
+                'svc__max_iter': randint(1000, 5000),
             }
             search = RandomizedSearchCV(
                 pipe, param_dist,
                 cv=cv, scoring=scoring,
                 refit="f1",
-                n_iter=10, random_state=42, verbose=1
+                n_iter=20, random_state=42, verbose=1
             )
             search.fit(X_train, y_train)
             results = pd.DataFrame(search.cv_results_)

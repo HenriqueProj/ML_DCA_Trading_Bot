@@ -527,6 +527,7 @@ class DataLayer:
         X.to_csv("Data/LoadedData/X.csv", float_format='%.4f', index=False)
         pd.DataFrame({'Target': y.astype(int)}).to_csv("Data/LoadedData/y.csv", index=False)  
         X_with_metadata.to_csv("Data/LoadedData/X_with_metadata.csv", float_format='%.4f', index=False)
+        print("Data saved to csv!")
 
     def load_data_csvs():
         X = pd.read_csv("Data/LoadedData/X.csv")
