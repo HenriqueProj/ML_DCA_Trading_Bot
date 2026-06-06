@@ -56,14 +56,14 @@ class Ensemble():
             #max_depth=5,
 
             # Tuned
+            colsample_bytree=0.6798695128633439, 
+            eta=0.05748924681991978, 
             max_depth=4, 
-            eta=0.12189990201978707, 
-            min_child_weight=23, 
-            n_estimators=514, 
-            colsample_bytree=0.8702760468157122, 
-            reg_alpha=0.7871439837551527, 
-            reg_lambda=2.0964024058758635e-06, 
-            subsample=0.8639936184136716
+            min_child_weight=3, 
+            n_estimators=584, 
+            reg_alpha=0.0029369981104377003, 
+            reg_lambda=3.425445902633376e-07, 
+            subsample=0.6260206371941118
         )   
         
         rf_model = RandomForestClassifier(
@@ -72,16 +72,16 @@ class Ensemble():
             #max_depth= 7, 
 
             # Tuned
-            max_depth=10, 
+            max_depth=9, 
             max_features=0.5, 
-            min_samples_leaf=7, 
-            min_samples_split=6, 
-            n_estimators=198
+            min_samples_leaf=8, 
+            min_samples_split=18, 
+            n_estimators=149
         )
 
         ensemble = VotingClassifier(
-            estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
-            #estimators=[('rf', rf_model), ('xgb', xgb_model)],
+            #estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
+            estimators=[('rf', rf_model), ('xgb', xgb_model)],
             
             voting='soft',  
         )

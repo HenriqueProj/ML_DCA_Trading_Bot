@@ -452,8 +452,8 @@ class DataLayer:
             #'High-Low', 'Close-Open',
 
             # Moving Averages
-            'SMA_20', 'SMA_50', 'SMA_200',
-            'EMA_12', 'EMA_26', 'EMA_200',
+            #'SMA_20', 'SMA_50', 'SMA_200',
+            #'EMA_12', 'EMA_26', 'EMA_200',
             'SMA_20_50_ratio', 'SMA_50_200_ratio', 
             'EMA_12_26_ratio', 'EMA_50_200_ratio', 
 
