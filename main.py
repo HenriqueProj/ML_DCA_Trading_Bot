@@ -316,7 +316,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
         # Tuning now doesnt require training
         splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac)
         Ensemble(tune=True).tune(
-            splits["train"]["X"], splits["train"]["y"],
+            splits["train"]["X"], splits["train"]["y"], splits["train"]["X_with_metadata"]
         )
  
     elif mode == "importances":

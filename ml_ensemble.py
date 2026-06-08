@@ -56,14 +56,14 @@ class Ensemble():
             #max_depth=5,
 
             # Tuned
-            colsample_bytree=0.6798695128633439, 
-            eta=0.05748924681991978, 
+            colsample_bytree=0.7734082950322968, 
+            eta=0.12561491314388284, 
             max_depth=4, 
-            min_child_weight=3, 
-            n_estimators=584, 
-            reg_alpha=0.0029369981104377003, 
-            reg_lambda=3.425445902633376e-07, 
-            subsample=0.6260206371941118
+            min_child_weight=37, 
+            n_estimators=573, 
+            reg_alpha=4.611431184204183, 
+            reg_lambda=0.33405739074934476, 
+            subsample=0.8783896824374792
         )   
         
         rf_model = RandomForestClassifier(
@@ -72,11 +72,11 @@ class Ensemble():
             #max_depth= 7, 
 
             # Tuned
-            max_depth=9, 
-            max_features=0.5, 
-            min_samples_leaf=8, 
-            min_samples_split=18, 
-            n_estimators=149
+            max_depth=4, 
+            max_features='log2', 
+            min_samples_leaf=7, 
+            min_samples_split=19, 
+            n_estimators=317
         )
 
         ensemble = VotingClassifier(
@@ -138,9 +138,49 @@ class Ensemble():
         return accuracy_score(y_test, y_pred)
 
 
-    def tune(self, X_train, y_train, models=['xgb', 'svm', 'rf']):
+    def create_gap_in_folds(groups, n_splits=5, gap=15):
+
+        dates = pd.to_datetime(groups)
+
+        # NOTE: This only contains trading days!
+        unique_dates = np.sort(dates.unique())
+        folds = np.array_split(unique_dates, n_splits)
+
+        for i in range(1, n_splits):
+
+            train_end = folds[i - 1][-1]
+
+            train_end_pos = np.searchsorted(unique_dates, train_end)
+            test_start_pos = train_end_pos + gap
+
+            if test_start_pos >= len(unique_dates):
+                continue
+
+            test_start = unique_dates[test_start_pos]
+            test_end = folds[i][-1]
+
+            train_idx = np.where(dates <= train_end)[0]
+
+            test_idx = np.where(
+                (dates >= test_start) &
+                (dates <= test_end)
+            )[0]
+
+            if len(train_idx) and len(test_idx):
+                yield train_idx, test_idx
+
+    def tune(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf']):
     #def tune(self, X_train, y_train, models=['svm']):
-        cv = TimeSeriesSplit(n_splits=5, gap=15) # Gap = horizon + 1
+        groups = X_with_metadata["Date"]
+
+        cv = list(
+            Ensemble.create_gap_in_folds(
+                groups,
+                n_splits=5,
+                gap=15
+            )
+        )
+
         results = {}
         scoring = ['average_precision', 'f1', 'roc_auc', 'balanced_accuracy']
  
@@ -148,7 +188,7 @@ class Ensemble():
             print("\nTuning xgb...", flush=True)
             param_dist = {
                 'eta':              loguniform(0.01, 0.3),
-                'max_depth':        randint(3, 5),
+                'max_depth':        randint(3, 6),
                 'subsample':        uniform(0.6, 0.4),
                 'colsample_bytree': uniform(0.6, 0.4),
                 'min_child_weight': randint(1, 51),
@@ -182,7 +222,7 @@ class Ensemble():
         if 'rf' in models:
             print("\nTuning rf...", flush=True)
             param_dist = {
-                'max_depth':        randint(3, 10),
+                'max_depth':        randint(3, 11),
                 'n_estimators':     randint(100, 501),
                 'min_samples_split': randint(2, 21),
                 'min_samples_leaf': randint(3, 11),
