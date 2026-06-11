@@ -300,7 +300,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
         print("\nSaved: Data/horizon_sweep_walk_forward.png")
 
     elif mode == "predict":
-        splits = DataLayer.load_splits_from_csv()
+        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac)
         ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
         full_diagnostic(Ensemble(), splits)
 
@@ -308,7 +308,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
         simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation)
  
     elif mode == "grid_search":
-        splits = DataLayer.load_splits_from_csv()
+        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac)
         best_params, _ = ExecutionLayer.grid_search_dca_params(splits["test"]["X_with_metadata"])
         ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], dca_params=best_params, graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
  
@@ -320,7 +320,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
         )
  
     elif mode == "importances":
-        splits = DataLayer.load_splits_from_csv()
+        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac)
         ExecutionLayer.print_feature_importances(
             Ensemble(),
             X_val=splits["validation"]["X"],
@@ -355,4 +355,4 @@ if __name__ == "__main__":
     run("walk_forward")
     #run("grid_search")
     #run("tune")
-    #run("importances")
+    run("importances")

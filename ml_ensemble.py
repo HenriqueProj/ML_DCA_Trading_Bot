@@ -56,14 +56,14 @@ class Ensemble():
             #max_depth=5,
 
             # Tuned
-            colsample_bytree=0.7734082950322968, 
-            eta=0.12561491314388284, 
-            max_depth=4, 
-            min_child_weight=37, 
-            n_estimators=573, 
-            reg_alpha=4.611431184204183, 
-            reg_lambda=0.33405739074934476, 
-            subsample=0.8783896824374792
+            colsample_bytree=0.7502331810559776, 
+            eta=0.01376647406416251, 
+            max_depth=5, 
+            min_child_weight=22, 
+            n_estimators=150, 
+            reg_alpha=0.0001550180120475692, 
+            reg_lambda=0.0007652471350809116, 
+            subsample=0.7146165008513138
         )   
         
         rf_model = RandomForestClassifier(
@@ -72,17 +72,17 @@ class Ensemble():
             #max_depth= 7, 
 
             # Tuned
-            max_depth=4, 
-            max_features='log2', 
-            min_samples_leaf=7, 
-            min_samples_split=19, 
-            n_estimators=317
+            max_depth=10, 
+            max_features=0.5, 
+            min_samples_leaf=5, 
+            min_samples_split=20, 
+            n_estimators=180
         )
 
         ensemble = VotingClassifier(
             #estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
             estimators=[('rf', rf_model), ('xgb', xgb_model)],
-            
+            #weights=[1, 2],
             voting='soft',  
         )
         
@@ -236,7 +236,7 @@ class Ensemble():
                 model, param_dist,
                 cv=cv, scoring=scoring,
                 refit="roc_auc",
-                n_iter=30, random_state=42, n_jobs=-1, verbose=1
+                n_iter=50, random_state=42, n_jobs=-1, verbose=1
             )
             search.fit(X_train, y_train)
             results = pd.DataFrame(search.cv_results_)

@@ -457,7 +457,7 @@ class DataLayer:
             'SMA_20_50_ratio', 'SMA_50_200_ratio', 
             'EMA_12_26_ratio', 'EMA_50_200_ratio', 
 
-            'SMA_50_slope', 'SMA_200_slope', 'EMA_200_slope',
+            #'SMA_50_slope', 'SMA_200_slope', 'EMA_200_slope',
 
             # Momentum
             'RSI_14',
@@ -486,7 +486,7 @@ class DataLayer:
 
         
         # Add lag features for key indicators
-        
+        """
         for lag in [1, 2, 3, 5]:
             df[f'Returns_lag_{lag}'] = df.groupby('Stock')['Returns'].shift(lag)
             #df[f'RSI_lag_{lag}'] = df.groupby('Stock')['RSI_14'].shift(lag)
@@ -495,7 +495,8 @@ class DataLayer:
             #feature_columns.extend([f'Returns_lag_{lag}', f'RSI_lag_{lag}', 
             #                    f'BB_position_lag_{lag}'])
             feature_columns.extend([f'Returns_lag_{lag}'])
-
+        """
+        
         # Clean the data
         print("Cleaning data...")
         df = DataLayer.clean_data(df)
