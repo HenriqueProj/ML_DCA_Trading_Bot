@@ -1,95 +1,131 @@
 import xgboost as xgb
 from sklearn.ensemble import RandomForestClassifier, VotingClassifier
 from sklearn import svm
-from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
+from sklearn.metrics import accuracy_score, make_scorer, f1_score, roc_auc_score
 from sklearn.utils.class_weight import compute_sample_weight
 
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import cross_val_score, StratifiedKFold, TimeSeriesSplit, RandomizedSearchCV
+from sklearn.model_selection import cross_val_score, StratifiedKFold, TimeSeriesSplit, RandomizedSearchCV, GridSearchCV
 
 from scipy.stats import loguniform, randint, uniform
-
 import pandas as pd
 import numpy as np
 import joblib
 import os
+from functools import partial
 
 pd.set_option('display.max_colwidth', None)
 pd.set_option('display.max_columns', None)
 
+def sharpe_scorer(estimator, X, y, metadata=None, horizon=14):
+    pred = estimator.predict(X)
+    
+    # Align metadata to the current CV fold using positional index
+    meta_fold = metadata.loc[X.index].copy()  # <-- fix
+    meta_fold['pred'] = pred
+    meta_fold['future_return'] = (
+        meta_fold.groupby('Stock')['Close']
+        .transform(lambda x: x.pct_change(horizon).shift(-horizon))
+    )
+    
+    trades = meta_fold[meta_fold['pred'] == 1]['future_return'].dropna()
+    
+    if len(trades) < 50:
+        return -999.0
+    
+    sharpe = (trades.mean() / (trades.std() + 1e-9)) * np.sqrt(252 / horizon)
+    return sharpe
+
+def calmar_scorer(estimator, X, y, metadata=None, horizon=14):
+    pred = estimator.predict(X)
+    
+    # Same index alignment fix as sharpe_scorer
+    meta_fold = metadata.loc[X.index].copy()  # <-- was missing this
+    meta_fold['pred'] = pred
+    meta_fold['future_return'] = (
+        meta_fold.groupby('Stock')['Close']
+        .transform(lambda x: x.pct_change(horizon).shift(-horizon))
+    )
+    
+    trades = meta_fold[meta_fold['pred'] == 1]['future_return'].dropna()
+    
+    if len(trades) < 50:
+        return -999.0
+    
+    trades = trades.clip(lower=-0.9999)  # guard log1p against ≤ -1
+
+    # ← Convert to plain numpy BEFORE log-space math.
+    # np.maximum.accumulate on a pandas Series triggers __array_ufunc__ dispatch,
+    # which can silently mis-compute the running max → log_cum − log_peak goes
+    # positive → exp overflows. Pure ndarray avoids the whole dispatch path.
+    arr      = np.log1p(trades.to_numpy(dtype=np.float64))
+    log_cum  = arr.cumsum()
+    log_peak = np.maximum.accumulate(log_cum)   # now guaranteed correct
+    max_dd   = (np.exp(log_cum - log_peak) - 1).min()   # always in (-1, 0]
+    
+    if max_dd == 0:
+        return -999.0
+    
+    annual_return = trades.mean() * (252 / horizon)
+    return annual_return / abs(max_dd)
+
+
 class Ensemble():
-    def __init__(self, X=None, y=None, tune=False, file='ensemble.joblib'):
+    def __init__(self, X=None, y=None, tune=False, file='ensemble.joblib', best_params=None):
+        self.best_params = best_params or {}   # <-- NEW: allows tuned params to override defaults
         if tune:
             return
-        # If X and y were passed to the constructor, train model. Else, load pretrained model from file
         if X is not None and y is not None:
-            self.ensemble = self.create_train_model(X,y, file=file)
+            self.ensemble = self.create_train_model(X, y, file=file)
         else:
             self.ensemble = self.load_model(file)
 
 
     def create_train_model(self, X,y, file='ensemble.joblib'):
-        # TODO: Ver (e adicionar) parametros, etc...
-        
-        svm_model = make_pipeline(
-            StandardScaler(),  # SVM requires scaled features!
-            svm.SVC(
-                kernel='rbf',
-                probability=True,
-                random_state=42,
-                decision_function_shape='ovr',
-
-                #Tuned
-                max_iter=1034,
-                C=0.0053979568559964445,
-                gamma=0.029914693021302164,
-
-                cache_size=1000,       # default is 200MB
-            )
-        )
-        
-        xgb_model = xgb.XGBClassifier(
+        xgb_params = dict(
             objective='binary:logistic',   # was multi:softprob
             eval_metric='logloss',         # was mlogloss
             random_state=42,
             #max_depth=5,
 
             # Tuned
-            colsample_bytree=0.7734082950322968, 
-            eta=0.12561491314388284, 
+            colsample_bytree=0.6798695128633439, 
+            eta=0.05748924681991978, 
             max_depth=4, 
-            min_child_weight=37, 
-            n_estimators=573, 
-            reg_alpha=4.611431184204183, 
-            reg_lambda=0.33405739074934476, 
-            subsample=0.8783896824374792
+            min_child_weight=10, 
+            n_estimators=399, 
+            reg_alpha=0.0029369981104377003, 
+            reg_lambda=0.05, 
+            subsample=0.6260206371941118
         )   
-        
-        rf_model = RandomForestClassifier(
+        xgb_params.update(self.best_params.get('xgb', {}))  # <-- override with tuned values if present
+
+        rf_params = dict(
             random_state=42,
-            class_weight='balanced', 
+            class_weight='balanced_subsample', 
             #max_depth= 7, 
 
             # Tuned
-            max_depth=4, 
+            max_depth=9, 
             max_features='log2', 
-            min_samples_leaf=7, 
-            min_samples_split=19, 
-            n_estimators=317
+            min_samples_leaf=30, 
+            n_estimators=199
         )
+
+        rf_params.update(self.best_params.get('rf', {}))
+
+        xgb_model = xgb.XGBClassifier(**xgb_params)
+        rf_model  = RandomForestClassifier(**rf_params)
 
         ensemble = VotingClassifier(
             #estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
             estimators=[('rf', rf_model), ('xgb', xgb_model)],
-            
             voting='soft',  
         )
         
         ensemble.fit(X, y)
-
         joblib.dump(ensemble, file)
-
         return ensemble
 
     def load_model(self, file):
@@ -169,9 +205,28 @@ class Ensemble():
             if len(train_idx) and len(test_idx):
                 yield train_idx, test_idx
 
-    def tune(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf']):
+    def tune(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon = 14):
     #def tune(self, X_train, y_train, models=['svm']):
         groups = X_with_metadata["Date"]
+
+        sharpe = partial(
+            sharpe_scorer,
+            metadata=X_with_metadata,  # pass metadata here
+            horizon=horizon, 
+        )
+        calmar = partial(
+            calmar_scorer,
+            metadata=X_with_metadata,
+            horizon=horizon, 
+        )
+
+        scoring = {
+            'sharpe':            sharpe,
+            'calmar':            calmar,
+            'balanced_accuracy': 'balanced_accuracy',
+            'roc_auc':           'roc_auc',
+            'accuracy':          'accuracy',
+        }
 
         cv = list(
             Ensemble.create_gap_in_folds(
@@ -182,7 +237,6 @@ class Ensemble():
         )
 
         results = {}
-        scoring = ['average_precision', 'f1', 'roc_auc', 'balanced_accuracy']
  
         if 'xgb' in models:
             print("\nTuning xgb...", flush=True)
@@ -191,10 +245,10 @@ class Ensemble():
                 'max_depth':        randint(3, 6),
                 'subsample':        uniform(0.6, 0.4),
                 'colsample_bytree': uniform(0.6, 0.4),
-                'min_child_weight': randint(1, 51),
-                'reg_alpha':        loguniform(1e-8, 10),
-                'reg_lambda':       loguniform(1e-8, 10),
-                'n_estimators':     randint(100, 601),
+                'min_child_weight': randint(1, 21),
+                'reg_alpha':        loguniform(1e-2, 10),
+                'reg_lambda':       loguniform(1e-2, 10),
+                'n_estimators':     randint(300, 751),
             }
             model = xgb.XGBClassifier(
                 objective='binary:logistic',
@@ -204,7 +258,7 @@ class Ensemble():
             search = RandomizedSearchCV(
                 model, param_dist,
                 cv=cv, scoring=scoring,
-                refit="f1",
+                refit='sharpe',
                 n_iter=50, random_state=42, n_jobs=-1, verbose=1
             )
             search.fit(X_train, y_train)
@@ -212,20 +266,21 @@ class Ensemble():
 
             # Columns like: mean_test_f1, mean_test_roc_auc, mean_test_average_precision...
             print(results[[
-                'mean_test_average_precision',
-                'mean_test_f1',
-                'mean_test_roc_auc',
+                'mean_test_sharpe',
+                'mean_test_calmar',
                 'mean_test_balanced_accuracy',
+                'mean_test_roc_auc',
+                'mean_test_accuracy',
                 'params'
-            ]].sort_values('mean_test_average_precision', ascending=False).to_string())
- 
+            ]].sort_values('mean_test_sharpe', ascending=False).to_string())
+        
         if 'rf' in models:
             print("\nTuning rf...", flush=True)
             param_dist = {
-                'max_depth':        randint(3, 11),
-                'n_estimators':     randint(100, 501),
-                'min_samples_split': randint(2, 21),
+                'max_depth':        randint(5, 10),
+                'n_estimators':     randint(300, 501),
                 'min_samples_leaf': randint(3, 11),
+                'class_weight': ['balanced', 'balanced_subsample', None],
                 'max_features':     ['sqrt', 'log2', 0.5],
             }
             model = RandomForestClassifier(
@@ -235,21 +290,22 @@ class Ensemble():
             search = RandomizedSearchCV(
                 model, param_dist,
                 cv=cv, scoring=scoring,
-                refit="roc_auc",
-                n_iter=30, random_state=42, n_jobs=-1, verbose=1
+                refit='sharpe',
+                n_iter=50, random_state=42, n_jobs=-1, verbose=1
             )
             search.fit(X_train, y_train)
             results = pd.DataFrame(search.cv_results_)
 
             # Columns like: mean_test_f1, mean_test_roc_auc, mean_test_average_precision...
             print(results[[
-                'mean_test_average_precision',
-                'mean_test_f1',
-                'mean_test_roc_auc',
+                'mean_test_sharpe',
+                'mean_test_calmar',
                 'mean_test_balanced_accuracy',
+                'mean_test_roc_auc',
+                'mean_test_accuracy',
                 'params'
-            ]].sort_values('mean_test_average_precision', ascending=False).to_string())
- 
+            ]].sort_values('mean_test_sharpe', ascending=False).to_string())
+        
         if 'svm' in models:
             print("\nTuning svm...", flush=True)
             pipe = make_pipeline(
@@ -264,7 +320,7 @@ class Ensemble():
             search = RandomizedSearchCV(
                 pipe, param_dist,
                 cv=cv, scoring=scoring,
-                refit="f1",
+                refit='sharpe',
                 n_iter=20, random_state=42, verbose=1
             )
             search.fit(X_train, y_train)
@@ -280,3 +336,154 @@ class Ensemble():
             ]].sort_values('mean_test_average_precision', ascending=False).to_string())
             
         return results
+    
+    def tune_grid(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon=14,
+                  build_ensemble=True, file='ensemble_grid.joblib'):
+        groups = X_with_metadata["Date"]
+
+        sharpe = partial(
+            sharpe_scorer,
+            metadata=X_with_metadata,
+            horizon=horizon,
+        )
+        calmar = partial(
+            calmar_scorer,
+            metadata=X_with_metadata,
+            horizon=horizon,
+        )
+
+        scoring = {
+            'sharpe':            sharpe,
+            'calmar':            calmar,
+            'balanced_accuracy': 'balanced_accuracy',
+            'roc_auc':           'roc_auc',
+            'accuracy':          'accuracy',
+        }
+
+        cv = list(
+            Ensemble.create_gap_in_folds(
+                groups,
+                n_splits=5,
+                gap=15
+            )
+        )
+
+        results = {}
+        best_estimators = {}  # collects tuned models for the final VotingClassifier
+
+        if 'xgb' in models:
+            print("\nGrid-searching xgb...", flush=True)
+            # ~48 combos * 5 folds = 240 fits, close to randomized search's 50*5=250
+            # max_depth capped at 5 — depth 6 was overfitting
+            param_grid = {
+                'eta':              [0.03, 0.1],
+                'max_depth':        [3, 4, 5],
+                'subsample':        [0.7, 0.8],
+                'colsample_bytree': [0.7, 0.8],
+                'min_child_weight': [3, 10],
+            }
+            model = xgb.XGBClassifier(
+                objective='binary:logistic',
+                eval_metric='logloss',
+                random_state=42,
+                reg_alpha=0.01,
+                reg_lambda=0.1,
+                n_estimators=500,
+            )
+            search = GridSearchCV(
+                model, param_grid,
+                cv=cv, scoring=scoring,
+                refit='sharpe',
+                n_jobs=-1, verbose=1
+            )
+            search.fit(X_train, y_train)
+            results['xgb'] = pd.DataFrame(search.cv_results_)
+            best_estimators['xgb'] = search.best_estimator_
+
+            print(results['xgb'][[
+                'mean_test_sharpe',
+                'mean_test_calmar',
+                'mean_test_balanced_accuracy',
+                'mean_test_roc_auc',
+                'mean_test_accuracy',
+                'params'
+            ]].sort_values('mean_test_sharpe', ascending=False).to_string())
+
+        if 'rf' in models:
+            print("\nGrid-searching rf...", flush=True)
+            # 4*3*2*2 = 48 combos * 5 folds = 240 fits, close to randomized search's 250
+            # max_depth capped at 9 — depth 10 was overfitting
+            param_grid = {
+                'max_depth':        [6, 7, 8, 9],
+                'n_estimators':     [300, 400, 500],
+                'min_samples_leaf': [5, 8],
+                'class_weight':     ['balanced', 'balanced_subsample'],
+            }
+            model = RandomForestClassifier(
+                random_state=42,
+                max_features=0.5,
+            )
+            search = GridSearchCV(
+                model, param_grid,
+                cv=cv, scoring=scoring,
+                refit='sharpe',
+                n_jobs=-1, verbose=1
+            )
+            search.fit(X_train, y_train)
+            results['rf'] = pd.DataFrame(search.cv_results_)
+            best_estimators['rf'] = search.best_estimator_
+
+            print(results['rf'][[
+                'mean_test_sharpe',
+                'mean_test_calmar',
+                'mean_test_balanced_accuracy',
+                'mean_test_roc_auc',
+                'mean_test_accuracy',
+                'params'
+            ]].sort_values('mean_test_sharpe', ascending=False).to_string())
+
+        if 'svm' in models:
+            print("\nGrid-searching svm...", flush=True)
+            # 4*3*2 = 24 combos, close to randomized search's n_iter=20
+            pipe = make_pipeline(
+                StandardScaler(),
+                svm.SVC(kernel='rbf', probability=True, random_state=42, cache_size=1000)
+            )
+            param_grid = {
+                'svc__C':        [0.01, 0.1, 1, 10],
+                'svc__gamma':    [0.01, 0.1, 1],
+                'svc__max_iter': [1500, 3000],
+            }
+            search = GridSearchCV(
+                pipe, param_grid,
+                cv=cv, scoring=scoring,
+                refit='sharpe',
+                n_jobs=-1, verbose=1
+            )
+            search.fit(X_train, y_train)
+            results['svm'] = pd.DataFrame(search.cv_results_)
+            best_estimators['svm'] = search.best_estimator_
+
+            print(results['svm'][[
+                'mean_test_average_precision' if 'mean_test_average_precision' in results['svm'] else 'mean_test_sharpe',
+                'mean_test_balanced_accuracy',
+                'mean_test_roc_auc',
+                'params'
+            ]].sort_values('mean_test_sharpe', ascending=False).to_string())
+
+        # --- Rebuild the ensemble from whichever models were tuned ---
+        best_params = {name: est.get_params() for name, est in best_estimators.items()}
+        # Strip pipeline prefixes / fixed params so these can be re-passed cleanly later
+        # (xgb/rf estimators are not wrapped in a pipeline, so get_params() is already clean)
+
+        if build_ensemble and best_estimators:
+            print(f"\nBuilding new ensemble from: {list(best_estimators.keys())}", flush=True)
+            estimators = [(name, est) for name, est in best_estimators.items()]
+            ensemble = VotingClassifier(estimators=estimators, voting='soft')
+            ensemble.fit(X_train, y_train)
+            joblib.dump(ensemble, file)
+            self.ensemble = ensemble
+            print(f"New ensemble saved to '{file}'.")
+
+        self.best_params = best_params   # <-- NEW: stash for the caller to reuse
+        return results, best_params       # <-- NEW: return both, was just `return results`

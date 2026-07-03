@@ -6,10 +6,52 @@ import pandas as pd
 import pandas_ta as ta
 import numpy as np
 
+from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 
 class DataLayer:
     TEST_SIZE = 0.2
+
+    def _fix_interleaved_series(df, symbol):
+        from sklearn.cluster import KMeans
+        import warnings
+        from sklearn.exceptions import ConvergenceWarning
+
+        if len(df) < 20:
+            return df
+
+        log_prices = np.log(df['Close'].values).reshape(-1, 1)
+
+        # Skip KMeans if there's no meaningful price spread to cluster
+        if np.std(log_prices) < 0.05:
+            return df
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings('ignore', category=ConvergenceWarning)
+            kmeans = KMeans(n_clusters=2, random_state=0, n_init=10).fit(log_prices)
+
+        # Guard: KMeans may still find only 1 cluster despite n_clusters=2
+        unique_clusters = np.unique(kmeans.labels_)
+        if len(unique_clusters) < 2:
+            return df
+
+        df = df.copy()
+        df['_cluster'] = kmeans.labels_
+
+        c0_price = np.exp(kmeans.cluster_centers_[0][0])
+        c1_price = np.exp(kmeans.cluster_centers_[1][0])
+        price_ratio = max(c0_price, c1_price) / min(c0_price, c1_price)
+
+        if price_ratio > 5:
+            cluster_volumes = df.groupby('_cluster')['Volume'].median()
+            dominant = cluster_volumes.idxmax()
+            n_before = len(df)
+            df = df[df['_cluster'] == dominant]
+            print(f"INFO: {symbol} — interleaved series fixed "
+                f"(${c0_price:.2f} vs ${c1_price:.2f}, "
+                f"dropped {n_before - len(df)} rows, kept volume-dominant cluster)")
+
+        return df.drop(columns='_cluster')
 
     def load_dataset(dataset_path):
         """
@@ -48,30 +90,25 @@ class DataLayer:
                 df['Date'] = pd.to_datetime(df['Date'])
 
 
-                # --- FIX: drop rows where price jumps by >10x from rolling median ---
-                # Check if consecutive rows show large alternating jumps (Bad data present)
-                pct_change = df['Close'].pct_change().abs()
-                # In a mixed series, nearly every row flips between clusters
-                high_flip_rate = (pct_change > 0.5).mean()  # >50% moves per row
-
-                if high_flip_rate > 0.3:  # 30% of rows are large jumps
-                    print(f"WARNING: {stock_symbol} may have interleaved series "
-                        f"(flip rate={high_flip_rate:.1%}) — skipping")
-                    continue
-                
+                # --- CLEANING ---
                 df = df.sort_values('Date').reset_index(drop=True)
+
+                # Step 1: Fix interleaved ticker-reuse series (KMeans on log prices, keep high-volume cluster)
+                df = DataLayer._fix_interleaved_series(df, stock_symbol)
+
+                # Step 2: Drop any remaining stragglers via rolling median
+                # (catches single bad rows that aren't a full second series)
                 rolling_median = df['Close'].rolling(window=20, min_periods=3, center=True).median()
                 price_ratio = df['Close'] / rolling_median
                 bad_rows = (price_ratio >= 10) | (price_ratio <= 0.1) | price_ratio.isna()
-                
+
                 if bad_rows.any():
-                    print(f"WARNING: {stock_symbol} — dropping {bad_rows.sum()} rows "
-                        f"with implausible prices (ratio vs rolling median: "
-                        f"{(bad_rows.sum() / len(df)) * 100:.1f}%)")
+                    print(f"WARNING: {stock_symbol} — dropping {bad_rows.sum()} residual bad rows "
+                        f"({bad_rows.sum() / len(df) * 100:.1f}%)")
                     df = df[~bad_rows]
-                
+
                 kept_rows += len(df)
-                # --- END FIX ---
+                # --- END CLEANING ---
 
                 # Append to main dataframe
                 all_stocks_df = pd.concat([all_stocks_df, df], ignore_index=True)
@@ -94,7 +131,7 @@ class DataLayer:
 
     # TRAIN TEST SPLIT FUNCTIONS
 
-    def split_data(X, y, X_with_metadata, test_size=TEST_SIZE, random_state=42):        
+    def split_data(X, y, X_with_metadata, horizon, test_size=TEST_SIZE, random_state=42):        
         # Combine all data to ensure alignment
         if not X_with_metadata.index.equals(y.index):
             X_with_metadata = X_with_metadata.reset_index(drop=True)
@@ -106,20 +143,17 @@ class DataLayer:
         # Get global sorted dates
         unique_dates = data['Date'].sort_values().unique()
         split_idx = int(len(unique_dates) * (1 - test_size))
-        split_date = unique_dates[split_idx]
-        
-        # Split by date
-        train_data = data[data['Date'] <= split_date]
-        test_data = data[data['Date'] > split_date]
-        
-        # Repeat to create validation set
-        unique_test_dates = test_data['Date'].sort_values().unique()
-        split_test_idx = int(len(unique_test_dates) * (0.5))
-        split_test_date = unique_test_dates[split_test_idx]
 
+        train_dates = unique_dates[:split_idx]
+        remaining_dates = unique_dates[split_idx + horizon:]
+        split_val_idx = int(len(remaining_dates) * 0.5)
+        validation_dates = remaining_dates[:split_val_idx]
+        test_dates = remaining_dates[split_val_idx + horizon:]
+        
         # Split by date
-        validation_data = test_data[test_data['Date'] <= split_test_date]
-        test_data = test_data[test_data['Date'] > split_test_date]
+        train_data = data[data["Date"].isin(train_dates)]
+        validation_data = data[data["Date"].isin(validation_dates)]
+        test_data = data[data["Date"].isin(test_dates)]
         
         # Separate features, metadata, and target for each split
         feature_columns = X.columns.tolist()
@@ -209,6 +243,65 @@ class DataLayer:
 
         return splits
     
+
+    def split_data_kfold_adjacent(X, y, X_with_metadata, fold: int, k: int = 5, random_state=42):
+        """
+        Splits date range into k equal chunks. Train = chunk (fold-1), test = chunk (fold).
+        Each fold trains ONLY on the immediately preceding chunk — no expanding window,
+        no lookback window, just the adjacent prior slice.
+        """
+        assert 2 <= fold <= k, f"fold must be between 2 and {k} (fold 1 has no prior chunk to train on)"
+
+        if not X_with_metadata.index.equals(y.index):
+            X_with_metadata = X_with_metadata.reset_index(drop=True)
+            y = y.reset_index(drop=True)
+
+        data = pd.concat([X_with_metadata, y], axis=1)
+
+        unique_dates = np.array(sorted(data['Date'].unique()))
+        total_dates = len(unique_dates)
+        chunk_size = total_dates / k
+
+        def chunk_bounds(chunk_idx):
+            start_idx = int((chunk_idx - 1) * chunk_size)
+            end_idx   = int(chunk_idx * chunk_size)
+            return unique_dates[start_idx], unique_dates[end_idx - 1]
+
+        train_start_date, train_end_date = chunk_bounds(fold - 1)
+        test_start_date, test_end_date   = chunk_bounds(fold)
+
+        train_data = data[(data['Date'] >= train_start_date) & (data['Date'] <= train_end_date)]
+        test_data  = data[(data['Date'] >= test_start_date) & (data['Date'] <= test_end_date)]
+
+        feature_columns  = X.columns.tolist()
+        metadata_columns = ['Stock', 'Date', 'Open', 'Close', 'Volume']
+        all_columns      = metadata_columns + feature_columns
+
+        def make_split(df):
+            return {
+                'X':               df[feature_columns].reset_index(drop=True),
+                'y':               df['Target'].reset_index(drop=True).astype(int),
+                'X_with_metadata': df[all_columns].reset_index(drop=True)
+            }
+
+        splits = {
+            'train': make_split(train_data),
+            'test':  make_split(test_data),
+        }
+
+        print(f"\n=== Fold {fold}/{k} — Date ranges (adjacent-chunk, train=chunk{fold-1}, test=chunk{fold}) ===")
+        for split_name, df in [('train', train_data), ('test', test_data)]:
+            print(f"  {split_name:6s}: {df['Date'].min()} → {df['Date'].max()}  "
+                f"({len(splits[split_name]['X'])} samples, "
+                f"{len(splits[split_name]['X'])/len(data)*100:.1f}%)")
+
+        print("\n  Class distribution:")
+        for split_name in ['train', 'test']:
+            dist = splits[split_name]['y'].value_counts(normalize=True).sort_index().to_dict()
+            print(f"    {split_name.capitalize()}: { {k: f'{v:.1%}' for k, v in dist.items()} }")
+
+        return splits
+
     def save_splits_to_csv(splits, base_path="Data/LoadedData/"):
         """Save train/test splits to CSV files"""
         
@@ -371,7 +464,33 @@ class DataLayer:
         df['Close-Open'] = (df['Close'] - df['Open']) / df['Open']        # Daily change, normalized
 
         
+        #print(df['Forward_PE_zscore'].describe())
+        #print(df.groupby('Date')['Forward_PE_zscore'].nunique().max())
         return df
+
+    def add_cross_sectional_features(df, base_features):
+        """
+        For each base feature, compute the stock's rank and z-score relative
+        to all other S&P stocks on that same date.
+        Returns (df_with_new_cols, list_of_new_column_names)
+        """
+        df = df.copy()
+        cs_columns = []
+
+        for col in base_features:
+            rank_col = f'{col}_cs_rank'
+            z_col = f'{col}_cs_zscore'
+
+            df[rank_col] = df.groupby('Date')[col].rank(pct=True)
+
+            def _zscore(x):
+                std = x.std()
+                return (x - x.mean()) / std if std and std > 0 else x * 0
+            df[z_col] = df.groupby('Date')[col].transform(_zscore)
+
+            cs_columns.extend([rank_col, z_col])
+
+        return df, cs_columns
 
     def generate_features(df):
         dfs = []
@@ -397,7 +516,7 @@ class DataLayer:
         print(f"Dropped {initial_len - len(df)} rows with NaN/infinite values")
         
         # Columns to never clip — these are prices/metadata, not features
-        exclude_from_clipping = {'Target', 'Open', 'High', 'Low', 'Close', 'Volume'}
+        exclude_from_clipping = {'Target', 'Open', 'High', 'Low', 'Close', 'Volume', 'Forward_PE_zscore', 'Forward_PE_slope_zscore'}
 
         # Remove outliers using IQR method for each column
         for column in df.select_dtypes(include=[np.number]).columns:
@@ -433,19 +552,79 @@ class DataLayer:
 
         df = pd.concat(filtered_parts, ignore_index=True)
 
+        # Load forward PE feature
+        # Load S&P500 Forward PE
+        pe_df = pd.read_csv(
+            "Data/SP500_forward_PE.csv",
+            sep=";",
+            decimal=",",
+            parse_dates=["Date"]
+        )
+
+        pe_df["Date"] = pd.to_datetime(
+            pe_df["Date"],
+            format="%Y/%m/%d"
+        )
+        pe_df = pe_df.sort_values('Date').drop_duplicates(subset='Date', keep='last')
+        
+        all_dates = pd.DataFrame({
+            "Date": pd.date_range(
+                pe_df["Date"].min(),
+                pe_df["Date"].max(),
+                freq="D"
+            )
+        })
+
+        pe_df = all_dates.merge(pe_df, on="Date", how="left")
+        pe_df["Forward_PE"] = pe_df["Forward_PE"].ffill()
+
+        # Smooth out single-day step jumps from the ffill before z-scoring
+        pe_df["Forward_PE_smoothed"] = pe_df["Forward_PE"].rolling(24, min_periods=1).mean()
+
+        pe_df["Forward_PE_zscore"] = (
+            (pe_df["Forward_PE_smoothed"]
+            - pe_df["Forward_PE_smoothed"].rolling(252).mean())
+            / pe_df["Forward_PE_smoothed"].rolling(252).std()
+        )
+
+        pe_df["Forward_PE_slope"] = (
+            pe_df["Forward_PE_smoothed"].diff(20) / pe_df["Forward_PE_smoothed"].shift(20)
+        )
+
+        pe_df["Forward_PE_slope_zscore"] = (
+            (pe_df["Forward_PE_slope"] - pe_df["Forward_PE_slope"].rolling(252).mean())
+            / pe_df["Forward_PE_slope"].rolling(252).std()
+        )
+
+        # Merge with stock data
+        df = df.merge(
+            pe_df[['Date', 'Forward_PE_zscore', 'Forward_PE_slope_zscore']],
+            on='Date',
+            how='left'
+        )
 
         df = DataLayer.top_volatility_stocks(df, top_frac)
         print(f"Rows before cleaning: {len(df)}")
         df = DataLayer.generate_features(df)
 
-        # Multi class problem:
-        # Use rolling percentiles to ensure balanced signals
+        cross_sectional_base = [
+            'RSI_14', 'ATR_percent', 'Returns', 'Volume_ratio',
+            'MACDh_12_26_9', 'ADX_14', 'SMA_20_50_ratio'
+        ]
+        df, cs_feature_columns = DataLayer.add_cross_sectional_features(df, cross_sectional_base)
+
         future_returns = df.groupby('Stock')['Close'].transform(
             lambda x: x.pct_change(horizon).shift(-horizon)
         )
 
         df['Target'] = (future_returns > 0).astype(int)
+        """
+        df['_future_return'] = future_returns
+        market_return = df.groupby('Date')['_future_return'].transform('mean')
 
+        df['Target'] = (df['_future_return'] > market_return).astype(int)
+        df = df.drop(columns='_future_return')
+        """
         feature_columns = [
             # Price-based
             'Returns', 'Volume_Change', 
@@ -484,10 +663,11 @@ class DataLayer:
             #'DMI_diff', 'DMI_strength'
         ]
 
-        
+       # feature_columns.extend(cs_feature_columns)
+
         # Add lag features for key indicators
         
-        for lag in [1, 2, 3, 5]:
+        for lag in [1, 2, 3, 4, 5]:
             df[f'Returns_lag_{lag}'] = df.groupby('Stock')['Returns'].shift(lag)
             #df[f'RSI_lag_{lag}'] = df.groupby('Stock')['RSI_14'].shift(lag)
             #df[f'BB_position_lag_{lag}'] = df.groupby('Stock')['BB_position'].shift(lag)
@@ -495,6 +675,7 @@ class DataLayer:
             #feature_columns.extend([f'Returns_lag_{lag}', f'RSI_lag_{lag}', 
             #                    f'BB_position_lag_{lag}'])
             feature_columns.extend([f'Returns_lag_{lag}'])
+        
 
         # Clean the data
         print("Cleaning data...")
@@ -515,7 +696,7 @@ class DataLayer:
 
         # Create and save splits if requested
         if create_splits:
-            splits = DataLayer.split_data(X, y, X_with_metadata)
+            splits = DataLayer.split_data(X, y, X_with_metadata, horizon)
             if save_splits:
                 DataLayer.save_splits_to_csv(splits)
 

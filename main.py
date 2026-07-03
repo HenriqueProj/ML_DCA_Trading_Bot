@@ -111,16 +111,19 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
 
 # ── walk-forward ───────────────────────────────────────────────────────────────
 
-def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation):
+def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None):
     X, y, X_with_metadata = DataLayer.load_data_csvs()
 
-    all_scores: list[dict] = []   # ← collects one dict per fold
+    all_scores: list[dict] = []
 
-    for fold in range(3, 6):
+    for fold in range(2, 6):
         print(f"\n{'#'*60}")
         print(f"  WALK-FORWARD  fold {fold}/5")
         print(f"{'#'*60}")
 
+        #current_split = DataLayer.split_data_kfold_adjacent(
+        #    X, y, X_with_metadata, fold=fold, k=5
+        #)
         current_split = DataLayer.split_data_kfold(
             X, y, X_with_metadata, fold=fold, k=5
         )
@@ -130,6 +133,7 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation):
             X=current_split['train']['X'],
             y=current_split['train']['y'],
             file=model_file,
+            best_params=best_params,   # <-- NEW: tuned hyperparams flow into every fold's model
         )
 
         ExecutionLayer.simulate_portfolio(
@@ -140,16 +144,13 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation):
             weighted_allocation=weighted_allocation
         )
 
-        # ── per-fold diagnostic + score ───────────────────────────────────────
         fold_scores = full_diagnostic(model, current_split, fold_label=str(fold))
         fold_scores["fold"]  = fold
         fold_scores["split"] = "test"
         all_scores.append(fold_scores)
 
-    # ── aggregate summary across all folds ───────────────────────────────────
     _print_score_table(all_scores, title="Walk-forward score summary (all folds)")
 
-    # ── bar chart: key metrics per fold ───────────────────────────────────────
     df = pd.DataFrame(all_scores).set_index("fold")
     metrics_to_plot = ["accuracy", "f1_macro", "roc_auc", "mcc"]
     available = [m for m in metrics_to_plot if m in df.columns]
@@ -171,7 +172,7 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation):
     print("\nSaved: Data/walk_forward_scores.png")
 
 
-def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
+def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, best_params=None):
     """
     Choose what to run by passing a mode string:
 
@@ -183,7 +184,8 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
         "predict"          - load saved splits + pretrained model, simulate, diagnostic
         "walk_forward"     - k-fold walk-forward portfolio simulation
         "grid_search"      - grid search DCA params, then simulate with best params
-        "tune"             - Optuna hyper-parameter tuning
+        "tune"             - Grid-search hyper-parameter tuning, then re-run
+                             train + walk_forward using the best params found
         "importances"      - print feature importances
     """
     if mode == "train":
@@ -192,6 +194,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
         ensemble = Ensemble(
             X=splits['train']['X'],
             y=splits['train']['y'],
+            best_params=best_params,   # <-- NEW
         )
         ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
         full_diagnostic(ensemble, splits)
@@ -206,7 +209,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
             )
             ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
             full_diagnostic(ensemble, splits)
- 
+
     elif mode == "sweep_horizons_walk_forward":
         horizons = [1, 5, 7, 14, 21, 30, 60]
         summary_rows = []   # one row per (horizon, fold)
@@ -305,20 +308,31 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
         full_diagnostic(Ensemble(), splits)
 
     elif mode == "walk_forward":
-        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation)
- 
+        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation, best_params=best_params)
+
     elif mode == "grid_search":
         splits = DataLayer.load_splits_from_csv()
-        best_params, _ = ExecutionLayer.grid_search_dca_params(splits["test"]["X_with_metadata"])
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], dca_params=best_params, graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
- 
+        best_dca_params, _ = ExecutionLayer.grid_search_dca_params(splits["test"]["X_with_metadata"])
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], dca_params=best_dca_params, graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
+
     elif mode == "tune":
-        # Tuning now doesnt require training
+        # 1. Tune hyperparameters via grid search
         splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac)
-        Ensemble(tune=True).tune(
+        _, tuned_params = Ensemble(tune=True).tune_grid(
             splits["train"]["X"], splits["train"]["y"], splits["train"]["X_with_metadata"]
         )
- 
+
+        print(f"\nBest params found: {tuned_params}")
+        print("Re-running train + walk_forward with the tuned model...\n")
+
+        # 2. Re-run train using the tuned hyperparameters
+        run("train", top_frac=top_frac, graph_to_file=graph_to_file,
+            weighted_allocation=weighted_allocation, best_params=tuned_params)
+
+        # 3. Re-run walk_forward using the same tuned hyperparameters
+        run("walk_forward", top_frac=top_frac, graph_to_file=graph_to_file,
+            weighted_allocation=weighted_allocation, best_params=tuned_params)
+
     elif mode == "importances":
         splits = DataLayer.load_splits_from_csv()
         ExecutionLayer.print_feature_importances(
@@ -326,27 +340,14 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False):
             X_val=splits["validation"]["X"],
             y_val=splits["validation"]["y"],
         )
- 
+
     else:
         raise ValueError(
             f"Unknown mode '{mode}'. "
             f"Valid options: train | predict | walk_forward | grid_search | tune | importances"
         )
-    
-# ──────────────────────────────────────────────
-#  Entry point  ← change the string here
-# ──────────────────────────────────────────────
-"""
-Choose what to run by passing a mode string:
-    "train"            - load fresh data, train, simulate, diagnostic
-    "sweep_horizons"   - train + evaluate for horizons [1,5,7,14,21,30,60]
-    "sweep_horizons_walk_forward"  - walk-forward across ALL horizons + comparison table
-    "predict"          - load saved splits + pretrained model, simulate, diagnostic
-    "walk_forward"     - k-fold walk-forward portfolio simulation
-    "grid_search"      - grid search DCA params, then simulate with best params
-    "tune"             - Optuna hyper-parameter tuning
-    "importances"      - print feature importances
-"""
+
+
 if __name__ == "__main__":
     run("train")
     #run("predict")
@@ -355,4 +356,4 @@ if __name__ == "__main__":
     run("walk_forward")
     #run("grid_search")
     #run("tune")
-    #run("importances")
+    run("importances")
