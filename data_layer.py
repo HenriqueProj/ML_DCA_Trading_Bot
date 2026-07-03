@@ -160,6 +160,13 @@ class DataLayer:
         metadata_columns = ['Stock', 'Date', 'Open', 'Close', 'Volume']
 
         all_columns = metadata_columns + feature_columns
+
+        # --- Leakage fix: fit IQR clip bounds on TRAIN ONLY, apply frozen to val/test ---
+        clip_bounds = DataLayer.fit_clip_bounds(train_data, feature_columns)
+        train_data = DataLayer.apply_clip_bounds(train_data, clip_bounds)
+        validation_data = DataLayer.apply_clip_bounds(validation_data, clip_bounds)
+        test_data = DataLayer.apply_clip_bounds(test_data, clip_bounds)
+
         splits = {
             'train': {
                 'X': train_data[feature_columns].reset_index(drop=True),
@@ -225,6 +232,11 @@ class DataLayer:
                 'X_with_metadata': df[all_columns].reset_index(drop=True)
             }
 
+        # --- Leakage fix: fit clip bounds on TRAIN ONLY (per fold), apply to test ---
+        clip_bounds = DataLayer.fit_clip_bounds(train_data, feature_columns)
+        train_data = DataLayer.apply_clip_bounds(train_data, clip_bounds)
+        test_data  = DataLayer.apply_clip_bounds(test_data, clip_bounds)
+
         splits = {
             'train': make_split(train_data),
             'test':  make_split(test_data),
@@ -283,6 +295,11 @@ class DataLayer:
                 'y':               df['Target'].reset_index(drop=True).astype(int),
                 'X_with_metadata': df[all_columns].reset_index(drop=True)
             }
+
+        # --- Leakage fix: fit clip bounds on TRAIN ONLY (per fold), apply to test ---
+        clip_bounds = DataLayer.fit_clip_bounds(train_data, feature_columns)
+        train_data = DataLayer.apply_clip_bounds(train_data, clip_bounds)
+        test_data  = DataLayer.apply_clip_bounds(test_data, clip_bounds)
 
         splits = {
             'train': make_split(train_data),
@@ -505,8 +522,14 @@ class DataLayer:
 
     # TODO: Adaptar ao desejado
     def clean_data(df):
-        """Clean the dataframe by handling infinite values and outliers"""
-        
+        """Row-wise cleaning only: replace infinite values with NaN and drop NaN rows.
+
+        NOTE: IQR outlier clipping is intentionally NOT done here. Fitting clip
+        bounds on the full dataframe (before splitting) leaks validation/test
+        distribution info into the training features. Clip bounds are instead
+        fit on the TRAIN split only (see fit_clip_bounds / apply_clip_bounds)
+        and the frozen bounds are applied to val/test inside split_data*.
+        """
         # Replace infinite values with NaN
         df = df.replace([np.inf, -np.inf], np.nan)
 
@@ -514,22 +537,44 @@ class DataLayer:
         initial_len = len(df)
         df = df.dropna()
         print(f"Dropped {initial_len - len(df)} rows with NaN/infinite values")
-        
-        # Columns to never clip — these are prices/metadata, not features
-        exclude_from_clipping = {'Target', 'Open', 'High', 'Low', 'Close', 'Volume', 'Forward_PE_zscore', 'Forward_PE_slope_zscore'}
 
-        # Remove outliers using IQR method for each column
-        for column in df.select_dtypes(include=[np.number]).columns:
-            if column not in exclude_from_clipping:
-                Q1 = df[column].quantile(0.25)
-                Q3 = df[column].quantile(0.75)
-                IQR = Q3 - Q1
-                lower = Q1 - 3 * IQR
-                upper = Q3 + 3 * IQR
-                
-                # Cap the values instead of removing them
+        return df
+
+    # Columns to never clip — these are prices/metadata, not features
+    EXCLUDE_FROM_CLIPPING = {
+        'Target', 'Open', 'High', 'Low', 'Close', 'Volume',
+        'Forward_PE_zscore', 'Forward_PE_slope_zscore',
+    }
+
+    def fit_clip_bounds(train_df, feature_columns=None):
+        """Fit IQR-based clip bounds on the TRAIN split ONLY.
+
+        Returns a dict {column: (lower, upper)}. Only numeric feature columns
+        that are not in EXCLUDE_FROM_CLIPPING are fitted.
+        """
+        if feature_columns is None:
+            candidate_cols = train_df.select_dtypes(include=[np.number]).columns.tolist()
+        else:
+            candidate_cols = [c for c in feature_columns if c in train_df.columns]
+
+        bounds = {}
+        for column in candidate_cols:
+            if column in DataLayer.EXCLUDE_FROM_CLIPPING:
+                continue
+            if not np.issubdtype(train_df[column].dtype, np.number):
+                continue
+            Q1 = train_df[column].quantile(0.25)
+            Q3 = train_df[column].quantile(0.75)
+            IQR = Q3 - Q1
+            bounds[column] = (Q1 - 3 * IQR, Q3 + 3 * IQR)
+        return bounds
+
+    def apply_clip_bounds(df, bounds):
+        """Apply frozen clip bounds (fit on train) to any split. Returns a copy."""
+        df = df.copy()
+        for column, (lower, upper) in bounds.items():
+            if column in df.columns:
                 df[column] = df[column].clip(lower, upper)
-       
         return df
 
     # TODO: Adaptar ao desejado
