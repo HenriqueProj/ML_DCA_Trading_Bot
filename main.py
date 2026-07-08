@@ -111,7 +111,7 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
 
 # ── walk-forward ───────────────────────────────────────────────────────────────
 
-def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None):
+def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None, top_frac=0.5, horizon=14):
     X, y, X_with_metadata = DataLayer.load_data_csvs()
 
     all_scores: list[dict] = []
@@ -122,10 +122,10 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
         print(f"{'#'*60}")
 
         #current_split = DataLayer.split_data_kfold_adjacent(
-        #    X, y, X_with_metadata, fold=fold, k=5
+        #    X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
         #)
         current_split = DataLayer.split_data_kfold(
-            X, y, X_with_metadata, fold=fold, k=5
+            X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
         )
 
         model_file = f'Data/Tests/fold_{fold}/ensemble_fold_{fold}.joblib'
@@ -232,7 +232,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
                 print(f"\n  -- Fold {fold}/5  (horizon={horizon}) --")
 
                 current_split = DataLayer.split_data_kfold(
-                    X, y, X_with_metadata, fold=fold, k=5
+                    X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
                 )
 
                 model = Ensemble(
@@ -308,7 +308,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
         full_diagnostic(Ensemble(), splits)
 
     elif mode == "walk_forward":
-        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation, best_params=best_params)
+        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation, best_params=best_params, top_frac=top_frac)
 
     elif mode == "grid_search":
         splits = DataLayer.load_splits_from_csv()
@@ -353,7 +353,7 @@ if __name__ == "__main__":
     #run("predict")
     #run("sweep_horizons")
     #run("sweep_horizons_walk_forward")
-    run("walk_forward")
+    #run("walk_forward")
     #run("grid_search")
-    #run("tune")
+    run("tune")
     run("importances")

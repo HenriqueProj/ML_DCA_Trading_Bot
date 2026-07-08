@@ -388,6 +388,20 @@ class ExecutionLayer:
             
         # Group by date - this automatically handles only dates with data
         ensemble = Ensemble(file=file)
+
+        # ── Claim 1 fix: compute the signal ONCE, then lag it one bar per stock ──
+        feat = [c for c in df_filtered.columns
+                if c not in ['Stock', 'Date', 'Open', 'Close', 'Volume']]
+        df_filtered = df_filtered.sort_values(['Stock', 'Date']).copy()
+        _pred, _conf = ensemble.predict_with_confidence(df_filtered[feat], debug=False)
+        df_filtered['_pred'] = _pred
+        df_filtered['_conf'] = _conf
+        df_filtered['_p_up'] = ensemble.predict_proba(df_filtered[feat])[:, 1]  # for ranking (Claim 2b)
+        # signal on date t is now built from t-1's close; execution still at t's Open
+        df_filtered[['_pred', '_conf', '_p_up']] = (
+            df_filtered.groupby('Stock')[['_pred', '_conf', '_p_up']].shift(1)
+        )
+
         capital = 1000
         open_positions = {}
         dca_positions = {}
@@ -455,15 +469,13 @@ class ExecutionLayer:
                 for _, row in date_data.iterrows()
             }
 
-            # Prepare features (exclude non-feature columns)
-            feature_cols = [col for col in date_data.columns 
-                        if col not in ['Stock', 'Date', 'Open', 'Close', 'Volume']]
-            X_pred = date_data[feature_cols]
+            # Claim 1 fix: use the pre-computed, one-bar-lagged signal.
+            # Drop rows with no lagged signal yet (first bar each stock appears).
+            date_data = date_data.dropna(subset=['_pred']).reset_index(drop=True)
+            predictions = date_data['_pred'].astype(int).to_numpy()
+            confidences = date_data['_conf'].to_numpy()
             
-            if len(X_pred) > 0:
-                # Predict for all stocks on this date at once
-                predictions, confidences = ensemble.predict_with_confidence(X_pred, debug=False)
-
+            if len(date_data) > 0:
                 # ── 1. Process pending DCA tranches ───────────────────────────
                 for stock, dca_info in list(dca_positions.items()):
                     if dca_info["pending_days"] > 0:
@@ -529,7 +541,6 @@ class ExecutionLayer:
                     row  = date_data.iloc[idx]
                     stock = row['Stock']
                     if (predictions[idx] == 1
-                            and confidences[idx] >= 0.51
                             and stock not in open_positions
                             and stock not in dca_positions):
                         if stock in stop_loss_cooldown:
@@ -598,7 +609,6 @@ class ExecutionLayer:
                     conf  = confidences[idx]
 
                     if (pred == 0 
-                        and conf >= 0.51
                         and stock in open_positions):
 
                         position_info = open_positions.pop(stock)

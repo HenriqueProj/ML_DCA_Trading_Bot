@@ -98,7 +98,7 @@ class DataLayer:
 
                 # Step 2: Drop any remaining stragglers via rolling median
                 # (catches single bad rows that aren't a full second series)
-                rolling_median = df['Close'].rolling(window=20, min_periods=3, center=True).median()
+                rolling_median = df['Close'].rolling(window=20, min_periods=3).median()
                 price_ratio = df['Close'] / rolling_median
                 bad_rows = (price_ratio >= 10) | (price_ratio <= 0.1) | price_ratio.isna()
 
@@ -131,7 +131,7 @@ class DataLayer:
 
     # TRAIN TEST SPLIT FUNCTIONS
 
-    def split_data(X, y, X_with_metadata, horizon, test_size=TEST_SIZE, random_state=42):        
+    def split_data(X, y, X_with_metadata, horizon, test_size=TEST_SIZE, random_state=42, top_frac=0.5):        
         # Combine all data to ensure alignment
         if not X_with_metadata.index.equals(y.index):
             X_with_metadata = X_with_metadata.reset_index(drop=True)
@@ -154,6 +154,15 @@ class DataLayer:
         train_data = data[data["Date"].isin(train_dates)]
         validation_data = data[data["Date"].isin(validation_dates)]
         test_data = data[data["Date"].isin(test_dates)]
+
+        # --- Leakage fix: pick the volatility universe using TRAIN dates only ---
+        # (Selecting the universe from the global 80% mark leaks future info into
+        #  earlier walk-forward folds.) Use the train/validation boundary as cutoff.
+        universe_cutoff = validation_dates[0] if len(validation_dates) else test_dates[0]
+        universe = DataLayer._select_volatility_universe(data, universe_cutoff, top_frac)
+        train_data = train_data[train_data["Stock"].isin(universe)]
+        validation_data = validation_data[validation_data["Stock"].isin(universe)]
+        test_data = test_data[test_data["Stock"].isin(universe)]
         
         # Separate features, metadata, and target for each split
         feature_columns = X.columns.tolist()
@@ -199,7 +208,7 @@ class DataLayer:
         return splits
 
 
-    def split_data_kfold(X, y, X_with_metadata, fold: int, k: int = 5, random_state=42):
+    def split_data_kfold(X, y, X_with_metadata, fold: int, k: int = 5, random_state=42, top_frac=0.5, horizon: int = 14):
         assert 1 <= fold <= k, f"fold must be between 1 and {k}"
 
         if not X_with_metadata.index.equals(y.index):
@@ -220,6 +229,22 @@ class DataLayer:
 
         test_data  = data[(data['Date'] >= test_start_date) & (data['Date'] <= test_end_date)]
         train_data = data[data['Date'] < test_start_date]
+
+        # --- Leakage fix: recompute the volatility universe per fold using ONLY
+        #     data before this fold's test_start_date (no lookahead). ---
+        universe = DataLayer._select_volatility_universe(data, test_start_date, top_frac)
+        train_data = train_data[train_data['Stock'].isin(universe)]
+        test_data  = test_data[test_data['Stock'].isin(universe)]
+
+        # --- Leakage fix (purge/embargo): drop the last `horizon` training dates so
+        #     labels (which look `horizon` trading days ahead) cannot peek into the
+        #     test period. Mirrors the horizon gap already present in split_data. ---
+        train_unique_dates = np.array(sorted(train_data['Date'].unique()))
+        if horizon > 0 and len(train_unique_dates) > horizon:
+            embargo_dates = set(train_unique_dates[-horizon:])
+            train_data = train_data[~train_data['Date'].isin(embargo_dates)]
+        elif horizon > 0:
+            train_data = train_data.iloc[0:0]
 
         feature_columns  = X.columns.tolist()
         metadata_columns = ['Stock', 'Date', 'Open', 'Close', 'Volume']
@@ -256,7 +281,7 @@ class DataLayer:
         return splits
     
 
-    def split_data_kfold_adjacent(X, y, X_with_metadata, fold: int, k: int = 5, random_state=42):
+    def split_data_kfold_adjacent(X, y, X_with_metadata, fold: int, k: int = 5, random_state=42, top_frac=0.5, horizon: int = 14):
         """
         Splits date range into k equal chunks. Train = chunk (fold-1), test = chunk (fold).
         Each fold trains ONLY on the immediately preceding chunk — no expanding window,
@@ -284,6 +309,22 @@ class DataLayer:
 
         train_data = data[(data['Date'] >= train_start_date) & (data['Date'] <= train_end_date)]
         test_data  = data[(data['Date'] >= test_start_date) & (data['Date'] <= test_end_date)]
+
+        # --- Leakage fix: recompute the volatility universe per fold using ONLY
+        #     data before this fold's test_start_date (no lookahead). ---
+        universe = DataLayer._select_volatility_universe(data, test_start_date, top_frac)
+        train_data = train_data[train_data['Stock'].isin(universe)]
+        test_data  = test_data[test_data['Stock'].isin(universe)]
+
+        # --- Leakage fix (purge/embargo): drop the last `horizon` training dates so
+        #     labels (which look `horizon` trading days ahead) cannot peek into the
+        #     test period. Mirrors the horizon gap already present in split_data. ---
+        train_unique_dates = np.array(sorted(train_data['Date'].unique()))
+        if horizon > 0 and len(train_unique_dates) > horizon:
+            embargo_dates = set(train_unique_dates[-horizon:])
+            train_data = train_data[~train_data['Date'].isin(embargo_dates)]
+        elif horizon > 0:
+            train_data = train_data.iloc[0:0]
 
         feature_columns  = X.columns.tolist()
         metadata_columns = ['Stock', 'Date', 'Open', 'Close', 'Volume']
@@ -648,20 +689,28 @@ class DataLayer:
             how='left'
         )
 
-        df = DataLayer.top_volatility_stocks(df, top_frac)
-        print(f"Rows before cleaning: {len(df)}")
+        # NOTE: Volatility-universe selection intentionally NOT done here anymore.
+        # It is performed inside the split functions so each walk-forward fold
+        # chooses its universe using only data BEFORE that fold's test period.
+        # Selecting once here at the global 80% mark leaked future info into
+        # earlier folds. Per-stock features are universe-independent, so
+        # generating them on the full universe does not change feature values.
+        print(f"Rows before cleaning (full universe): {len(df)}")
         df = DataLayer.generate_features(df)
 
+        
         cross_sectional_base = [
             'RSI_14', 'ATR_percent', 'Returns', 'Volume_ratio',
             'MACDh_12_26_9', 'ADX_14', 'SMA_20_50_ratio'
         ]
         df, cs_feature_columns = DataLayer.add_cross_sectional_features(df, cross_sectional_base)
-
+        
+        
         future_returns = df.groupby('Stock')['Close'].transform(
             lambda x: x.pct_change(horizon).shift(-horizon)
         )
 
+        """
         df['Target'] = (future_returns > 0).astype(int)
         """
         df['_future_return'] = future_returns
@@ -669,7 +718,7 @@ class DataLayer:
 
         df['Target'] = (df['_future_return'] > market_return).astype(int)
         df = df.drop(columns='_future_return')
-        """
+        
         feature_columns = [
             # Price-based
             'Returns', 'Volume_Change', 
@@ -707,8 +756,7 @@ class DataLayer:
             #'DMN_14',
             #'DMI_diff', 'DMI_strength'
         ]
-
-       # feature_columns.extend(cs_feature_columns)
+        feature_columns.extend(cs_feature_columns)
 
         # Add lag features for key indicators
         
@@ -741,7 +789,7 @@ class DataLayer:
 
         # Create and save splits if requested
         if create_splits:
-            splits = DataLayer.split_data(X, y, X_with_metadata, horizon)
+            splits = DataLayer.split_data(X, y, X_with_metadata, horizon, top_frac=top_frac)
             if save_splits:
                 DataLayer.save_splits_to_csv(splits)
 
@@ -782,6 +830,30 @@ class DataLayer:
         n_select = max(1, int(len(volatility) * top_frac))
         selected = volatility.head(n_select).index.tolist()
         print(f"Selected {len(selected)} stocks (top {top_frac*100:.0f}% by volatility)")
+        return selected
+
+    def _select_volatility_universe(data, cutoff_date, top_frac):
+        """Point-in-time volatility universe (no lookahead).
+
+        Selects the top-`top_frac` stocks by std of daily returns using ONLY
+        rows with Date < cutoff_date. Intended to be called inside each split /
+        walk-forward fold with that fold's test_start_date (or train/val
+        boundary) as the cutoff, so the universe never depends on future data.
+        Returns a set of stock symbols.
+        """
+        hist = data[data['Date'] < cutoff_date]
+        volatility = (
+            hist.groupby('Stock')['Close']
+            .apply(lambda x: x.pct_change().std())
+            .dropna()
+            .sort_values(ascending=False)
+        )
+        n_select = max(1, int(len(volatility) * top_frac))
+        selected = set(volatility.head(n_select).index.tolist())
+        print(
+            f"[universe] cutoff < {pd.Timestamp(cutoff_date).date()}: "
+            f"selected {len(selected)} stocks (top {top_frac*100:.0f}% by volatility)"
+        )
         return selected
     
     """ Functions to track the S&P constituents on a given date """
