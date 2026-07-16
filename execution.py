@@ -28,7 +28,7 @@ def calculate_tranches_no(confidence, conf_low, conf_high,
 def calculate_sp_value(date_prices):
     value = 0
     for entry in date_prices:
-        value += entry["Close"]
+        value += entry["close"]
     return value
     
 
@@ -279,9 +279,9 @@ class ExecutionLayer:
             }
 
         # Use a validation window (e.g. first 50% of test period)
-        dates = sorted(X_with_metadata['Date'].unique())
+        dates = sorted(X_with_metadata['date'].unique())
         mid_date = dates[len(dates) // 2]
-        val_data = X_with_metadata[X_with_metadata['Date'] <= mid_date]
+        val_data = X_with_metadata[X_with_metadata['date'] <= mid_date]
 
         best_params = None
         best_capital = -np.inf
@@ -333,7 +333,7 @@ class ExecutionLayer:
         return best_dca_params, results_df
         
 
-    # Uses (Open price * Volume) heuristic to approximate company size
+    # Uses (open price * volume) heuristic to approximate company size
     def _weighted_allocation(
         stock, capital, daily_weights, candidates,
         max_positions=20, min_factor=0.5, max_factor=2.0
@@ -379,7 +379,7 @@ class ExecutionLayer:
         if not (start_date is None or end_date is None):
             start_ts = pd.to_datetime(start_date)
             end_ts   = pd.to_datetime(end_date)
-            df_filtered = df_[(df_['Date'] >= start_ts) & (df_['Date'] <= end_ts)].copy()
+            df_filtered = df_[(df_['date'] >= start_ts) & (df_['date'] <= end_ts)].copy()
         
         # Should NEVER happen
         if df_filtered.empty:
@@ -391,13 +391,13 @@ class ExecutionLayer:
 
         # ── Claim 1 fix: compute the signal ONCE, then lag it one bar per stock ──
         feat = [c for c in df_filtered.columns
-                if c not in ['Stock', 'Date', 'Open', 'Close', 'Volume']]
-        df_filtered = df_filtered.sort_values(['Stock', 'Date']).copy()
+                if c not in ['Stock', 'date', 'open', 'close', 'volume']]
+        df_filtered = df_filtered.sort_values(['Stock', 'date']).copy()
         _pred, _conf = ensemble.predict_with_confidence(df_filtered[feat], debug=False)
         df_filtered['_pred'] = _pred
         df_filtered['_conf'] = _conf
         df_filtered['_p_up'] = ensemble.predict_proba(df_filtered[feat])[:, 1]  # for ranking (Claim 2b)
-        # signal on date t is now built from t-1's close; execution still at t's Open
+        # signal on date t is now built from t-1's close; execution still at t's open
         df_filtered[['_pred', '_conf', '_p_up']] = (
             df_filtered.groupby('Stock')[['_pred', '_conf', '_p_up']].shift(1)
         )
@@ -408,9 +408,9 @@ class ExecutionLayer:
         current_positions = 0
 
         # Diagnostic
-        unique_dates = sorted(df_filtered['Date'].unique())
-        first_date_data = df_filtered[df_filtered['Date'] == unique_dates[0]]
-        stock_start_prices = {row['Stock']: row['Close'] for _, row in first_date_data.iterrows()}
+        unique_dates = sorted(df_filtered['date'].unique())
+        first_date_data = df_filtered[df_filtered['date'] == unique_dates[0]]
+        stock_start_prices = {row['Stock']: row['close'] for _, row in first_date_data.iterrows()}
 
         sp_prices      = []
         portfolio      = []
@@ -425,7 +425,7 @@ class ExecutionLayer:
         trade_log = []   # list of dicts: {action, stock, date, conf, entry, exit, invested, tranches}
 
         # Sort dates for chronological processing
-        unique_dates = sorted(df_filtered['Date'].unique())
+        unique_dates = sorted(df_filtered['date'].unique())
         print(f"Simulation period: {unique_dates[0].date()} to {unique_dates[-1].date()}")
         print(f"Total trading days: {len(unique_dates)}")
 
@@ -452,7 +452,7 @@ class ExecutionLayer:
             date_str = date if isinstance(date, str) else date.strftime("%Y-%m-%d")
             
             # Get all stocks for this date
-            date_data = df_filtered[df_filtered['Date'] == date]
+            date_data = df_filtered[df_filtered['date'] == date]
 
             # Daily trade buckets for the summary printer
             day_buys        = []
@@ -460,12 +460,12 @@ class ExecutionLayer:
             day_stop_losses = []
 
             for _, row in date_data.iterrows():
-                last_known_prices[row['Stock']] = row['Close']
+                last_known_prices[row['Stock']] = row['close']
 
             # ── Cap-weight by close price relative to all stocks today ──
-            total_dv   = (date_data['Open'] * date_data['Volume']).sum()
+            total_dv   = (date_data['open'] * date_data['volume']).sum()
             daily_weights = {
-                row['Stock']: (row['Open'] * row['Volume']) / total_dv
+                row['Stock']: (row['open'] * row['volume']) / total_dv
                 for _, row in date_data.iterrows()
             }
 
@@ -482,7 +482,7 @@ class ExecutionLayer:
                         # Find the stock data for today
                         stock_data = date_data[date_data['Stock'] == stock]
                         if not stock_data.empty:
-                            entry_price     = stock_data.iloc[0].get('Open', 0)
+                            entry_price     = stock_data.iloc[0].get('open', 0)
                             daily_investment = dca_info["daily_investment"]
                             shares_to_buy    = daily_investment / entry_price
 
@@ -510,7 +510,7 @@ class ExecutionLayer:
                     if stock in open_positions:
                         position_info = open_positions[stock]
                         enter_price   = position_info["Price"]
-                        open_price    = row.get('Open', 0)
+                        open_price    = row.get('open', 0)
 
                         if open_price < enter_price * (1 - STOP_LOSS_VALUE):
                             open_positions.pop(stock)
@@ -579,7 +579,7 @@ class ExecutionLayer:
                     if stock in stop_loss_cooldown:
                         stop_loss_cooldown.pop(stock)
 
-                    entry_price = row.get('Open', 0)
+                    entry_price = row.get('open', 0)
                     dca_positions[stock] = {
                         "filled_shares":    dca_daily_allocation / entry_price,
                         "pending_days":     dca_tranches - 1,
@@ -612,7 +612,7 @@ class ExecutionLayer:
                         and stock in open_positions):
 
                         position_info = open_positions.pop(stock)
-                        exit_price    = row.get('Close', 0)
+                        exit_price    = row.get('close', 0)
                         n_shares      = position_info["Shares"]
                         cashout       = floor2(n_shares * exit_price)
                         capital       = floor2(capital + cashout)
@@ -643,7 +643,7 @@ class ExecutionLayer:
             for _, row in date_data.iterrows():
                 stock = row['Stock']
                 if stock in stock_start_prices and stock_start_prices[stock] > 0:
-                    normalized_prices.append(row['Close'] / stock_start_prices[stock])
+                    normalized_prices.append(row['close'] / stock_start_prices[stock])
             if normalized_prices:
                 sp_prices.append((sum(normalized_prices) / len(normalized_prices)) * 1000)
             else:
@@ -656,16 +656,16 @@ class ExecutionLayer:
                 if (not ticker_rows.empty
                         and ticker in stock_start_prices
                         and stock_start_prices[ticker] > 0):
-                    mag7_vals.append(ticker_rows.iloc[0]['Close'] / stock_start_prices[ticker])
+                    mag7_vals.append(ticker_rows.iloc[0]['close'] / stock_start_prices[ticker])
             if mag7_vals:
                 mag7_prices.append((sum(mag7_vals) / len(mag7_vals)) * 1000)
             else:
                 mag7_prices.append(mag7_prices[-1] if mag7_prices else 1000)
 
-        # ── Close out all positions at end ────────────────────────────────────
+        # ── close out all positions at end ────────────────────────────────────
         last_date      = unique_dates[-1]
         last_date_str  = last_date if isinstance(last_date, str) else last_date.strftime("%Y-%m-%d")
-        last_date_data = df_filtered[df_filtered['Date'] == last_date]
+        last_date_data = df_filtered[df_filtered['date'] == last_date]
 
         for stock in list(dca_positions.keys()):
             dca_info = dca_positions[stock]
@@ -677,7 +677,7 @@ class ExecutionLayer:
                     if stock_data.empty:
                         print(f"Warning: {stock} missing on final date — reserved capital refunded, filled shares written off")
                         continue
-                    exit_price = stock_data.iloc[0].get('Close', 0)
+                    exit_price = stock_data.iloc[0].get('close', 0)
                     cashout    = floor2(dca_info["filled_shares"] * exit_price)
                     capital    = floor2(capital + cashout)
                     trade_log.append({"action": "sell", "stock": stock, "date": last_date_str,
@@ -688,7 +688,7 @@ class ExecutionLayer:
         for stock in list(open_positions.keys()):
             position_info = open_positions[stock]
             try:
-                exit_price = last_date_data[last_date_data['Stock'] == stock].iloc[0].get('Close')
+                exit_price = last_date_data[last_date_data['Stock'] == stock].iloc[0].get('close')
                 cashout    = floor2(position_info["Shares"] * exit_price)
                 capital    = floor2(capital + cashout)
                 trade_log.append({"action": "sell", "stock": stock, "date": last_date_str,
