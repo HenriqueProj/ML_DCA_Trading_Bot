@@ -13,6 +13,14 @@ import matplotlib.ticker as mticker
 # ── Magnificent 7 ──────────────────────────────────────────────────────────────
 MAG7 = {"AAPL", "MSFT", "NVDA", "GOOGL", "GOOG", "AMZN", "META", "TSLA"}
 
+def get_exit_price(prices, stock, exit_date, field='close'):
+    try:
+        return prices.loc[(stock, pd.Timestamp(exit_date)), field]
+    except KeyError:
+        s = prices.xs(stock, level='Stock')[field]
+        s = s[s.index <= pd.Timestamp(exit_date)]
+        return s.iloc[-1] if len(s) else np.nan  # nearest prior day, else truly unavailable
+        
 def floor2(x):
     """Floor a value to 2 decimal places. Avoids investing fractions of cents """
     return math.floor(x * 100) / 100
@@ -362,6 +370,10 @@ class ExecutionLayer:
 
     def simulate_portfolio(df_, start_date=None, end_date=None, dca_params=None, 
                            file='ensemble.joblib',  plots_dir='Data', graph_to_file=True, weighted_allocation=False):
+
+        prices = pd.read_csv("Data/LoadedData/price_panel.csv", parse_dates=['date'])
+        prices = prices.set_index(['Stock', 'date']).sort_index()
+
         if dca_params is None:
             dca_params = {
                 'conf_low': 0.55, 'conf_high': 0.75,
@@ -673,11 +685,10 @@ class ExecutionLayer:
                 if dca_info["filled_shares"] > 0:
                     unspent = dca_info["pending_days"] * dca_info["daily_investment"]
                     capital = floor2(capital + unspent)
-                    stock_data = last_date_data[last_date_data['Stock'] == stock]
-                    if stock_data.empty:
-                        print(f"Warning: {stock} missing on final date — reserved capital refunded, filled shares written off")
+                    exit_price = get_exit_price(prices, stock, last_date)   # ← replaces the last_date_data lookup + write-off
+                    if pd.isna(exit_price):
+                        print(f"Warning: {stock} — no price anywhere <= final date, filled shares written off")
                         continue
-                    exit_price = stock_data.iloc[0].get('close', 0)
                     cashout    = floor2(dca_info["filled_shares"] * exit_price)
                     capital    = floor2(capital + cashout)
                     trade_log.append({"action": "sell", "stock": stock, "date": last_date_str,
@@ -687,8 +698,12 @@ class ExecutionLayer:
 
         for stock in list(open_positions.keys()):
             position_info = open_positions[stock]
+            exit_price = get_exit_price(prices, stock, last_date)
+            
+            if pd.isna(exit_price):
+                print(f"Error on stock {stock}: no price anywhere <= {last_date_str}")
+                continue
             try:
-                exit_price = last_date_data[last_date_data['Stock'] == stock].iloc[0].get('close')
                 cashout    = floor2(position_info["Shares"] * exit_price)
                 capital    = floor2(capital + cashout)
                 trade_log.append({"action": "sell", "stock": stock, "date": last_date_str,

@@ -91,7 +91,9 @@ class DataLayer:
         for i, member in enumerate(members):
             code = member["Code"]
             name = member.get("Name")
-            start = pd.to_datetime(member["StartDate"]) if member["StartDate"] else COVERAGE_START
+            if not member["StartDate"]:
+                continue
+            start = pd.to_datetime(member["StartDate"])
             end = pd.to_datetime(member["EndDate"]) if member["EndDate"] else FUTURE
             is_active_now = int(member.get("IsActiveNow", 0))
             is_delisted   = int(member.get("IsDelisted", 0))
@@ -115,7 +117,7 @@ class DataLayer:
 
                 # --- CLEANING (unchanged from your pipeline) ---
                 # Step 1: fix interleaved ticker-reuse series
-                df = DataLayer._fix_interleaved_series(df, code)
+                #df = DataLayer._fix_interleaved_series(df, code)
 
                 # Step 2: drop residual bad rows via rolling median
                 rolling_median = df["close"].rolling(window=20, min_periods=3).median()
@@ -140,7 +142,7 @@ class DataLayer:
                 # --- ATTACH METADATA ---
                 df["Stock"]         = code
                 df["Name"]          = name
-                df["MemberStart"]   = None if start == COVERAGE_START else start
+                df["MemberStart"]   = start
                 df["MemberEnd"]     = None if end == FUTURE else end
                 #df["IsActiveNow"]   = is_active_now
                 #df["IsDelisted"]    = is_delisted
@@ -177,11 +179,11 @@ class DataLayer:
         daily_counts = all_stocks_df.groupby('date')['Stock'].nunique()
 
         # first day the universe is consistently "full"
-        threshold = 250
+        threshold = 400
         full_from = daily_counts[daily_counts >= threshold].index.min()
 
         clean_df = all_stocks_df[all_stocks_df['date'] >= full_from].copy()
-        print("Universe complete from:", full_from)
+        print(f"Universe with >={threshold} members from: {full_from}")
         print(clean_df.groupby('date')['Stock'].nunique().describe())
         return clean_df
 
@@ -914,59 +916,15 @@ class DataLayer:
             filtered_parts.append(group[group['Stock'].isin(members)])
 
         df = pd.concat(filtered_parts, ignore_index=True)
-
-        # Load forward PE feature
-        # Load S&P500 Forward PE
-        pe_df = pd.read_csv(
-            "Data/SP500_forward_PE.csv",
-            sep=";",
-            decimal=",",
-            parse_dates=["date"]
-        )
-
-        pe_df["date"] = pd.to_datetime(
-            pe_df["date"],
-            format="%Y/%m/%d"
-        )
-        pe_df = pe_df.sort_values('date').drop_duplicates(subset='date', keep='last')
-        
-        all_dates = pd.DataFrame({
-            "date": pd.date_range(
-                pe_df["date"].min(),
-                pe_df["date"].max(),
-                freq="D"
-            )
-        })
-
-        pe_df = all_dates.merge(pe_df, on="date", how="left")
-        pe_df["Forward_PE"] = pe_df["Forward_PE"].ffill()
-
-        # Smooth out single-day step jumps from the ffill before z-scoring
-        pe_df["Forward_PE_smoothed"] = pe_df["Forward_PE"].rolling(24, min_periods=1).mean()
-
-        pe_df["Forward_PE_zscore"] = (
-            (pe_df["Forward_PE_smoothed"]
-            - pe_df["Forward_PE_smoothed"].rolling(252).mean())
-            / pe_df["Forward_PE_smoothed"].rolling(252).std()
-        )
-
-        pe_df["Forward_PE_slope"] = (
-            pe_df["Forward_PE_smoothed"].diff(20) / pe_df["Forward_PE_smoothed"].shift(20)
-        )
-
-        pe_df["Forward_PE_slope_zscore"] = (
-            (pe_df["Forward_PE_slope"] - pe_df["Forward_PE_slope"].rolling(252).mean())
-            / pe_df["Forward_PE_slope"].rolling(252).std()
-        )
-
-        # Merge with stock data
-        df = df.merge(
-            pe_df[['date', 'Forward_PE_zscore', 'Forward_PE_slope_zscore']],
-            on='date',
-            how='left'
-        )
         """
 
+        price_panel = (
+            df[['Stock', 'date', 'open', 'high', 'low', 'close', 'volume']]
+            .sort_values(['Stock', 'date'])
+            .reset_index(drop=True)
+        )
+        price_panel.to_csv("Data/LoadedData/price_panel.csv", index=False)
+        
         # NOTE: Volatility-universe selection intentionally NOT done here anymore.
         # It is performed inside the split functions so each walk-forward fold
         # chooses its universe using only data BEFORE that fold's test period.
@@ -976,7 +934,6 @@ class DataLayer:
         print(f"Rows before cleaning (full universe): {len(df)}")
         df = DataLayer.generate_features(df)
 
-        
         cross_sectional_base = [
             'RSI_14', 'ATR_percent', 'Returns', 'volume_ratio',
             'MACDh_12_26_9', 'ADX_14', 'SMA_20_50_ratio'

@@ -25,7 +25,7 @@ def sharpe_scorer(estimator, X, y, metadata=None, horizon=14):
     meta_fold = metadata.loc[X.index].copy()  # <-- fix
     meta_fold['pred'] = pred
     meta_fold['future_return'] = (
-        meta_fold.groupby('Stock')['Close']
+        meta_fold.groupby('Stock')['close']
         .transform(lambda x: x.pct_change(horizon).shift(-horizon))
     )
     
@@ -44,7 +44,7 @@ def calmar_scorer(estimator, X, y, metadata=None, horizon=14):
     meta_fold = metadata.loc[X.index].copy()  # <-- was missing this
     meta_fold['pred'] = pred
     meta_fold['future_return'] = (
-        meta_fold.groupby('Stock')['Close']
+        meta_fold.groupby('Stock')['close']
         .transform(lambda x: x.pct_change(horizon).shift(-horizon))
     )
     
@@ -207,7 +207,7 @@ class Ensemble():
 
     def tune(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon = 14):
     #def tune(self, X_train, y_train, models=['svm']):
-        groups = X_with_metadata["Date"]
+        groups = X_with_metadata["date"]
 
         sharpe = partial(
             sharpe_scorer,
@@ -339,7 +339,7 @@ class Ensemble():
     
     def tune_grid(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon=14,
                   build_ensemble=True, file='ensemble_grid.joblib'):
-        groups = X_with_metadata["Date"]
+        groups = X_with_metadata["date"]
 
         sharpe = partial(
             sharpe_scorer,
