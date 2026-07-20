@@ -84,33 +84,32 @@ class Ensemble():
 
     def create_train_model(self, X,y, file='ensemble.joblib'):
         xgb_params = dict(
-            objective='binary:logistic',   # was multi:softprob
-            eval_metric='logloss',         # was mlogloss
+            objective='binary:logistic',
+            eval_metric='logloss',
             random_state=42,
-            #max_depth=5,
 
-            # Tuned
-            colsample_bytree=0.6798695128633439, 
-            eta=0.05748924681991978, 
-            max_depth=4, 
-            min_child_weight=10, 
-            n_estimators=399, 
-            reg_alpha=0.0029369981104377003, 
-            reg_lambda=0.05, 
-            subsample=0.6260206371941118
-        )   
+            max_depth=3,                # 4 -> 3, less capacity to memorize
+            eta=0.02,                   # slower learning
+            n_estimators=300,           # pair with early_stopping_rounds instead of fixing this
+            min_child_weight=50,        # 10 -> 50, forces leaves to need more samples
+            subsample=0.5,              # more row subsampling
+            colsample_bytree=0.5,       # more column subsampling
+            colsample_bylevel=0.5,      # add another subsampling axis
+            reg_alpha=0.5,              # 0.003 -> 0.5, meaningful L1
+            reg_lambda=5.0,             # 0.05 -> 5.0, meaningful L2
+            gamma=1.0,                  # minimum loss reduction to split — currently unset (=0)
+        )
         xgb_params.update(self.best_params.get('xgb', {}))  # <-- override with tuned values if present
 
         rf_params = dict(
             random_state=42,
-            class_weight='balanced_subsample', 
-            #max_depth= 7, 
+            class_weight='balanced_subsample',
 
-            # Tuned
-            max_depth=9, 
-            max_features='log2', 
-            min_samples_leaf=30, 
-            n_estimators=199
+            max_depth=4,                # 9 -> 4
+            max_features='sqrt',        # log2 is very restrictive already but sqrt is more standard; test both
+            min_samples_leaf=100,       # 30 -> 100, much larger leaves
+            min_samples_split=200,      # add this explicitly
+            n_estimators=500,           # more trees to compensate for shallower depth
         )
 
         rf_params.update(self.best_params.get('rf', {}))

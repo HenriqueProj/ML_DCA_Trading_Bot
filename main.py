@@ -172,7 +172,7 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
     print("\nSaved: Data/walk_forward_scores.png")
 
 
-def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, best_params=None):
+def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, best_params=None, min_members=400, horizon=14):
     """
     Choose what to run by passing a mode string:
 
@@ -181,6 +181,11 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
                              (1, 5, 7, 14, 21, 30, 60 days); prints a full
                              diagnostic for each so you can compare which
                              horizon yields the most learnable signal
+        "sweep_member_thresholds" - regenerate data across several min_members
+                             universe-coverage thresholds and walk-forward each,
+                             reporting metrics ALONGSIDE coverage stats (start
+                             date, #dates, #rows). A data-coverage tradeoff, not
+                             a pure predictive hyperparameter (see NOTE printed).
         "predict"          - load saved splits + pretrained model, simulate, diagnostic
         "walk_forward"     - k-fold walk-forward portfolio simulation
         "grid_search"      - grid search DCA params, then simulate with best params
@@ -189,7 +194,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
         "importances"      - print feature importances
     """
     if mode == "train":
-        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac)
+        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac, min_members=min_members)
 
         ensemble = Ensemble(
             X=splits['train']['X'],
@@ -201,7 +206,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
 
     elif mode == "sweep_horizons":
         for horizon in [1, 5, 7, 14, 21, 30, 60]:
-            splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon, top_frac=top_frac)
+            splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon, top_frac=top_frac, min_members=min_members)
 
             ensemble = Ensemble(
                 X=splits['train']['X'],
@@ -220,7 +225,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
             print(f"{'='*70}")
 
             # Re-generate data with this horizon's labels and save to CSV
-            DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon, top_frac=top_frac)
+            DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon, top_frac=top_frac, min_members=min_members)
 
             # Load the FULL dataset so split_data_kfold can re-partition freely
             X, y, X_with_metadata = DataLayer.load_data_csvs()   # ← was the broken block
@@ -302,6 +307,112 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
         plt.close(fig)
         print("\nSaved: Data/horizon_sweep_walk_forward.png")
 
+    elif mode == "sweep_member_thresholds":
+        # Sweep the minimum universe-size threshold used in load_dataset to pick
+        # the dataset start date. Higher threshold => a more complete S&P
+        # universe but a LATER start date (less history / fewer rows).
+        #
+        # IMPORTANT: this is a DATA-COVERAGE tradeoff, not a clean predictive
+        # hyperparameter. Metric differences across thresholds are partly
+        # confounded by the different time spans and sample sizes each threshold
+        # produces, so do NOT simply pick the threshold that maximizes backtest
+        # accuracy. Read the metrics together with the coverage columns.
+        thresholds = [0, 100, 200, 300, 400, 450, 480, 500]
+        summary_rows = []
+
+        for mm in thresholds:
+            print(f"\n{'='*70}")
+            print(f"  MIN_MEMBERS = {mm}")
+            print(f"{'='*70}")
+
+            # Regenerate data with this membership threshold, then reload the
+            # full dataset so split_data_kfold can re-partition freely.
+            DataLayer.load_and_prepare_data(
+                create_splits=True, save_splits=True,
+                horizon=horizon, top_frac=top_frac, min_members=mm,
+            )
+            X, y, X_with_metadata = DataLayer.load_data_csvs()
+
+            # Coverage stats (constant for this threshold)
+            daily_universe = X_with_metadata.groupby('date')['Stock'].nunique()
+            coverage = {
+                'start':        X_with_metadata['date'].min(),
+                'end':          X_with_metadata['date'].max(),
+                'n_dates':      int(X_with_metadata['date'].nunique()),
+                'n_rows':       int(len(X_with_metadata)),
+                'avg_universe': round(float(daily_universe.mean()), 1),
+            }
+
+            for fold in range(3, 6):
+                print(f"\n  -- Fold {fold}/5  (min_members={mm}) --")
+
+                current_split = DataLayer.split_data_kfold(
+                    X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
+                )
+
+                model = Ensemble(
+                    X=current_split['train']['X'],
+                    y=current_split['train']['y'],
+                )
+
+                fold_scores = full_diagnostic(
+                    model, current_split, fold_label=f"m{mm}_f{fold}"
+                )
+                fold_scores.update({
+                    'fold':        fold,
+                    'min_members': mm,
+                    'split':       'test',
+                    **coverage,
+                })
+                summary_rows.append(fold_scores)
+
+        # -- Cross-threshold comparison --------------------------------------
+        df = pd.DataFrame(summary_rows)
+
+        metrics = (
+            df.groupby('min_members')[['accuracy', 'roc_auc', 'mcc', 'f1_up', 'gap_pp']]
+            .mean().round(4)
+        )
+        cover = (
+            df.groupby('min_members')[['start', 'end', 'n_dates', 'n_rows', 'avg_universe']]
+            .first()
+        )
+        final = pd.concat([cover, metrics], axis=1)
+
+        print("\n" + "=" * 90)
+        print("  MEMBER-THRESHOLD COMPARISON  (metrics averaged across folds)")
+        print("=" * 90)
+        print(final.to_string(float_format="{:.4f}".format))
+        print("=" * 90)
+        print("  NOTE: higher min_members starts the dataset LATER (fewer dates/rows).")
+        print("        Compare metrics WITH the coverage columns — differences are")
+        print("        partly driven by different time spans, not just signal quality.")
+        print("=" * 90)
+
+        # -- Visual ----------------------------------------------------------
+        fig, ax1 = plt.subplots(figsize=(10, 5))
+        x = np.arange(len(final))
+        ax1.bar(x - 0.2, final['accuracy'], 0.2, label='accuracy', color='steelblue')
+        ax1.bar(x,       final['roc_auc'],  0.2, label='roc_auc',  color='seagreen')
+        ax1.bar(x + 0.2, final['mcc'],      0.2, label='mcc',      color='indianred')
+        ax1.axhline(0.5, color='gray', linestyle='--', linewidth=1)
+        ax1.set_xticks(x)
+        ax1.set_xticklabels([str(m) for m in final.index])
+        ax1.set_xlabel('min_members threshold')
+        ax1.set_ylabel('Score (avg across folds)')
+
+        ax2 = ax1.twinx()
+        ax2.plot(x, final['n_rows'], color='black', marker='o', label='n_rows')
+        ax2.set_ylabel('n_rows (dataset size)')
+
+        ax1.set_title('Member-threshold sweep: metrics vs. dataset coverage')
+        ax1.legend(loc='upper left')
+        ax2.legend(loc='upper right')
+        plt.tight_layout()
+        plt.savefig("Data/member_threshold_sweep.png", dpi=150)
+        plt.close(fig)
+        print("\nSaved: Data/member_threshold_sweep.png")
+
     elif mode == "predict":
         splits = DataLayer.load_splits_from_csv()
         ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
@@ -317,7 +428,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
 
     elif mode == "tune":
         # 1. Tune hyperparameters via grid search
-        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac)
+        splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac, min_members=min_members)
         _, tuned_params = Ensemble(tune=True).tune_grid(
             splits["train"]["X"], splits["train"]["y"], splits["train"]["X_with_metadata"]
         )
@@ -344,7 +455,8 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
     else:
         raise ValueError(
             f"Unknown mode '{mode}'. "
-            f"Valid options: train | predict | walk_forward | grid_search | tune | importances"
+            f"Valid options: train | predict | walk_forward | grid_search | tune | "
+            f"sweep_horizons | sweep_member_thresholds | importances"
         )
 
 
@@ -353,7 +465,8 @@ if __name__ == "__main__":
     #run("predict")
     #run("sweep_horizons")
     #run("sweep_horizons_walk_forward")
-    #run("walk_forward")
+    #run("sweep_member_thresholds")
+    run("walk_forward")
     #run("grid_search")
-    run("tune")
+    #run("tune")
     run("importances")

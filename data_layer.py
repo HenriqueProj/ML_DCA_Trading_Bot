@@ -59,7 +59,7 @@ class DataLayer:
 
         return df.drop(columns='_cluster')
 
-    def load_dataset(dataset_path="Data/dados_tese/eodhd_universe_cache/", membership_json_path="Data/dados_tese/eodhd_index_constituents/GSPC.INDX_raw.json"):
+    def load_dataset(dataset_path="Data/dados_tese/eodhd_universe_cache/", membership_json_path="Data/dados_tese/eodhd_index_constituents/GSPC.INDX_raw.json", min_members=200):
         """
         Build a point-in-time S&P 500 dataset.
 
@@ -179,7 +179,9 @@ class DataLayer:
         daily_counts = all_stocks_df.groupby('date')['Stock'].nunique()
 
         # first day the universe is consistently "full"
-        threshold = 400
+        # `min_members` is a tunable data-coverage knob: higher => require a more
+        # complete S&P universe, which pushes `full_from` LATER (less history).
+        threshold = min_members
         full_from = daily_counts[daily_counts >= threshold].index.min()
 
         clean_df = all_stocks_df[all_stocks_df['date'] >= full_from].copy()
@@ -897,13 +899,13 @@ class DataLayer:
         return {"results": results, "data": data}
 
     # TODO: Adaptar ao desejado
-    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=14, top_frac=0.5):
+    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=14, top_frac=0.5, min_members=400):
         """
         Load and prepare the stock data for binary classification
         We'll predict if stock price goes up or down next day
         """
         
-        df = DataLayer.load_dataset()
+        df = DataLayer.load_dataset(min_members=min_members)
         #DataLayer.run_diagnostics(df) 
         # Filter to S&P 500 constituents per date
         """
