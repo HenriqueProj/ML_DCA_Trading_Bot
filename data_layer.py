@@ -10,7 +10,7 @@ import sys
 
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
-
+from fundamentals_layer import attach_fundamentals, fill_missing_changes, FUNDAMENTAL_FEATURES
 # status constants
 PASS, WARN, FAIL, SKIP, INFO = "PASS", "WARN", "FAIL", "SKIP", "INFO"
 _ICON = {PASS: "✅", WARN: "⚠️", FAIL: "❌", SKIP: "⏭️", INFO: "ℹ️"}
@@ -899,7 +899,7 @@ class DataLayer:
         return {"results": results, "data": data}
 
     # TODO: Adaptar ao desejado
-    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=14, top_frac=0.5, min_members=400):
+    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=14, top_frac=0.5, min_members=0):
         """
         Load and prepare the stock data for binary classification
         We'll predict if stock price goes up or down next day
@@ -936,26 +936,14 @@ class DataLayer:
         print(f"Rows before cleaning (full universe): {len(df)}")
         df = DataLayer.generate_features(df)
 
-        cross_sectional_base = [
-            'RSI_14', 'ATR_percent', 'Returns', 'volume_ratio',
-            'MACDh_12_26_9', 'ADX_14', 'SMA_20_50_ratio'
-        ]
-        #df, cs_feature_columns = DataLayer.add_cross_sectional_features(df, cross_sectional_base)
-        
+        df = attach_fundamentals(df)
+        df = fill_missing_changes(df, FUNDAMENTAL_FEATURES)   # NaN -> 0.0 = "no change / unknown"
         
         future_returns = df.groupby('Stock')['close'].transform(
             lambda x: x.pct_change(horizon).shift(-horizon)
         )
-
-        
         df['Target'] = (future_returns > 0).astype(int)
-        """
-        df['_future_return'] = future_returns
-        market_return = df.groupby('date')['_future_return'].transform('mean')
 
-        df['Target'] = (df['_future_return'] > market_return).astype(int)
-        df = df.drop(columns='_future_return')
-        """
         feature_columns = [
             # Price-based
             'Returns', 'volume_Change', 
@@ -993,10 +981,10 @@ class DataLayer:
             #'DMN_14',
             #'DMI_diff', 'DMI_strength'
         ]
-        #feature_columns.extend(cs_feature_columns)
+        
+        feature_columns.extend(FUNDAMENTAL_FEATURES)
 
         # Add lag features for key indicators
-        
         for lag in [1, 2, 3, 4, 5]:
             df[f'Returns_lag_{lag}'] = df.groupby('Stock')['Returns'].shift(lag)
             #df[f'RSI_lag_{lag}'] = df.groupby('Stock')['RSI_14'].shift(lag)
