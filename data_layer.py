@@ -10,6 +10,9 @@ import sys
 
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
+from fundamentals_layer import (
+    attach_fundamentals, impute_cross_sectional_ranks, FUNDAMENTAL_FEATURES,
+)
 
 # status constants
 PASS, WARN, FAIL, SKIP, INFO = "PASS", "WARN", "FAIL", "SKIP", "INFO"
@@ -936,18 +939,21 @@ class DataLayer:
         print(f"Rows before cleaning (full universe): {len(df)}")
         df = DataLayer.generate_features(df)
 
+        df = attach_fundamentals(df)  # defaults to Data/dados_tese/eodhd_universe_cache/
+        df, fund_rank_cols = impute_cross_sectional_ranks(df, FUNDAMENTAL_FEATURES)
+
         cross_sectional_base = [
             'RSI_14', 'ATR_percent', 'Returns', 'volume_ratio',
             'MACDh_12_26_9', 'ADX_14', 'SMA_20_50_ratio'
         ]
-        #df, cs_feature_columns = DataLayer.add_cross_sectional_features(df, cross_sectional_base)
+        df, cs_feature_columns = DataLayer.add_cross_sectional_features(df, cross_sectional_base)
         
         
         future_returns = df.groupby('Stock')['close'].transform(
             lambda x: x.pct_change(horizon).shift(-horizon)
         )
 
-        
+        """
         df['Target'] = (future_returns > 0).astype(int)
         """
         df['_future_return'] = future_returns
@@ -955,7 +961,7 @@ class DataLayer:
 
         df['Target'] = (df['_future_return'] > market_return).astype(int)
         df = df.drop(columns='_future_return')
-        """
+        
         feature_columns = [
             # Price-based
             'Returns', 'volume_Change', 
@@ -992,9 +998,10 @@ class DataLayer:
             'ADX_14', 'DMP_14', 
             #'DMN_14',
             #'DMI_diff', 'DMI_strength'
-        ]
-        #feature_columns.extend(cs_feature_columns)
+        ]    
 
+        feature_columns.extend(cs_feature_columns)
+        feature_columns.extend(fund_rank_cols)
         # Add lag features for key indicators
         
         for lag in [1, 2, 3, 4, 5]:
