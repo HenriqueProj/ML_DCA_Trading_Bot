@@ -246,7 +246,7 @@ class ExecutionLayer:
             y_val,
             n_repeats=n_repeats,
             random_state=42,
-            n_jobs=-1
+            n_jobs=4
         )
 
         # Get feature names safely
@@ -381,7 +381,7 @@ class ExecutionLayer:
             }
 
         # Disabled for now
-        STOP_LOSS_VALUE = 1
+        STOP_LOSS_VALUE = 0.2
         MAX_CONCURRENT_POSITIONS = 20
         STOP_LOSS_COOLDOWN = 10
 

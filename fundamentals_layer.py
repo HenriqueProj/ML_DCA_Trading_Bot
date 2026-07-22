@@ -50,6 +50,11 @@ FUNDAMENTAL_FEATURES = [
     "revenue_yoy",           # YoY growth of revenue_ttm
     "op_income_yoy",         # YoY growth of operatingIncome_ttm
     "op_earnings_yield",     # operatingIncome_ttm / market_cap
+    
+    "op_income_growth_1y",
+    "op_income_growth_1q",
+    "op_margin_chg_1y",
+    "op_margin_accel",
 ]
 
 
@@ -170,9 +175,18 @@ def load_fundamentals_for_stock(code, fund_dir=DEFAULT_FUND_DIR, filing_lag_days
     fund["revenue_yoy"] = rev.pct_change(4, fill_method=None)
     fund["op_income_yoy"] = op.pct_change(4, fill_method=None)
 
+    # inside fundamentals_for_stock, after you have rev (revenue_ttm) and op (operatingIncome_ttm):
+    scale = rev.abs().replace(0, np.nan)          # stable, positive denominator
+
+    fund["op_income_growth_1y"] = (op - op.shift(4)) / scale   # profit rising YoY
+    fund["op_income_growth_1q"] = (op - op.shift(1)) / scale   # near-term momentum
+    op_margin_series          = op / rev.replace(0, np.nan)
+    fund["op_margin_chg_1y"]  = op_margin_series - op_margin_series.shift(4)   # margin expanding
+    fund["op_margin_accel"]   = fund["op_margin_chg_1y"] - fund["op_margin_chg_1y"].shift(4)  # rising *faster*
     keep = ["avail_date", "operatingIncome_ttm"] + [
         c for c in FUNDAMENTAL_FEATURES if c != "op_earnings_yield"
     ]
+
     out = fund[keep].copy()
     out["Stock"] = code
     # If the same avail_date repeats (restatements), keep the latest period.

@@ -21,6 +21,17 @@ _ICON = {PASS: "✅", WARN: "⚠️", FAIL: "❌", SKIP: "⏭️", INFO: "ℹ️
 class DataLayer:
     TEST_SIZE = 0.2
 
+    def _downcast(df):
+        fcols = df.select_dtypes('float64').columns
+        df[fcols] = df[fcols].astype('float32')
+        """
+        if 'Stock' in df.columns:
+            df['Stock'] = df['Stock'].astype('category')   # big win: repeated tickers
+        if 'Name' in df.columns:
+            df['Name'] = df['Name'].astype('category')
+        """
+        return df
+
     def _fix_interleaved_series(df, symbol):
         from sklearn.cluster import KMeans
         import warnings
@@ -62,7 +73,7 @@ class DataLayer:
 
         return df.drop(columns='_cluster')
 
-    def load_dataset(dataset_path="Data/dados_tese/eodhd_universe_cache/", membership_json_path="Data/dados_tese/eodhd_index_constituents/GSPC.INDX_raw.json", min_members=200):
+    def load_dataset(dataset_path="Data/dados_tese/eodhd_universe_cache/", membership_json_path="Data/dados_tese/eodhd_index_constituents/GSPC.INDX_raw.json", min_members=100):
         """
         Build a point-in-time S&P 500 dataset.
 
@@ -117,6 +128,22 @@ class DataLayer:
 
                 df["date"] = pd.to_datetime(df["date"])
                 df = df.sort_values("date").reset_index(drop=True)
+
+                # --- SPLIT / DIVIDEND ADJUSTMENT (must run BEFORE cleaning & features) ---
+                # The raw close/open/high/low columns have discontinuous cliffs at every
+                # split. adjusted_close is continuous, so rescale the whole OHLC bar by the
+                # same factor. This keeps each bar internally valid AND the series smooth.
+                """
+                if "adjusted_close" in df.columns:
+                    factor = df["close"] / df["adjusted_close"]
+                    factor = factor.replace([np.inf, -np.inf], np.nan).ffill().bfill()
+                    for _col in ("open", "high", "low"):
+                        if _col in df.columns:
+                            df[_col] = df[_col] / factor
+                    df["close"] = df["adjusted_close"]
+                    df["volume"] = df["volume"] * factor  # keep price*volume comparable
+                """
+                # --- END SPLIT / DIVIDEND ADJUSTMENT ---
 
                 # --- CLEANING (unchanged from your pipeline) ---
                 # Step 1: fix interleaved ticker-reuse series
@@ -190,7 +217,7 @@ class DataLayer:
         clean_df = all_stocks_df[all_stocks_df['date'] >= full_from].copy()
         print(f"Universe with >={threshold} members from: {full_from}")
         print(clean_df.groupby('date')['Stock'].nunique().describe())
-        return clean_df
+        return DataLayer._downcast(clean_df)
 
     # TRAIN TEST SPLIT FUNCTIONS
 
@@ -458,9 +485,9 @@ class DataLayer:
         splits = {}
         for split_name in ['train', 'validation', 'test']:
             splits[split_name] = {
-                'X': pd.read_csv(f"{base_path}X_{split_name}.csv"),
-                'y': pd.read_csv(f"{base_path}y_{split_name}.csv")['Target'].astype(int).reset_index(drop=True),
-                'X_with_metadata': pd.read_csv(f"{base_path}X_with_metadata_{split_name}.csv", parse_dates=['date'])
+                'X':DataLayer._downcast(pd.read_csv(f"{base_path}X_{split_name}.csv")),
+                'y': pd.read_csv(f"{base_path}y_{split_name}.csv")['Target'].astype('int8').reset_index(drop=True),
+                'X_with_metadata': DataLayer._downcast(pd.read_csv(f"{base_path}X_with_metadata_{split_name}.csv", parse_dates=['date'])),
             }
         
         print(f"\nLoaded splits from {base_path}")
@@ -615,13 +642,13 @@ class DataLayer:
 
     def generate_features(df):
         dfs = []
-
         for stock, g in df.groupby('Stock'):
             g = g.sort_values('date')
             g = DataLayer.generate_features_for_stock(g)
-            dfs.append(g)
-
-        return pd.concat(dfs, ignore_index=True)
+            dfs.append(DataLayer._downcast(g))   # keep the list at float32
+        out = pd.concat(dfs, ignore_index=True)
+        del dfs                                    # release ~a full copy right away
+        return out
 
 
     # TODO: Adaptar ao desejado
@@ -810,7 +837,7 @@ class DataLayer:
         dataset_path="Data/dados_tese/eodhd_universe_cache/",
         external_checks=None,     # list of (date, set_of_known_members)
         hard_fail=True,           # raise on the membership-consistency assertion
-        min_members=480,          # coverage threshold for the daily-count check
+        min_members=100,          # coverage threshold for the daily-count check
     ):
         """
         Run the full data-format diagnostic suite, then print a summary report.
@@ -902,7 +929,7 @@ class DataLayer:
         return {"results": results, "data": data}
 
     # TODO: Adaptar ao desejado
-    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=14, top_frac=0.5, min_members=400):
+    def load_and_prepare_data(create_splits=True, save_splits=True, horizon=14, top_frac=0.5, min_members=100):
         """
         Load and prepare the stock data for binary classification
         We'll predict if stock price goes up or down next day
@@ -956,10 +983,12 @@ class DataLayer:
         """
         df['Target'] = (future_returns > 0).astype(int)
         """
+        # NEW — clean 50/50 per date, and drop the untradeable tail
         df['_future_return'] = future_returns
-        market_return = df.groupby('date')['_future_return'].transform('mean')
-
-        df['Target'] = (df['_future_return'] > market_return).astype(int)
+        df = df.dropna(subset=['_future_return'])          # kills the last `horizon` rows/stock
+        df['Target'] = (
+            df.groupby('date')['_future_return'].rank(pct=True) > 0.5
+        ).astype(int)
         df = df.drop(columns='_future_return')
         
         feature_columns = [
@@ -1027,6 +1056,7 @@ class DataLayer:
 
         # Clean the data
         print("Cleaning data...")
+        df = DataLayer._downcast(df)
         df = DataLayer.clean_data(df, feature_columns)
         print(f"Rows after data cleaning: {len(df)}", flush=True)
 
@@ -1034,11 +1064,14 @@ class DataLayer:
         X = df[feature_columns]
         y = df['Target']
         
+        X = DataLayer._downcast(X)
+        y = y.astype('int8')
+
         print(f"Dataset shape: {X.shape}")
         print(f"Number of features: {len(feature_columns)}")
         print(f"Class distribution:\n{y.value_counts(normalize=True)}")
         
-        X_with_metadata = pd.concat([metadata, X], axis=1)
+        X_with_metadata = DataLayer._downcast(pd.concat([metadata, X], axis=1))
         
         DataLayer.save_data_to_csv(X, y, X_with_metadata)
 
@@ -1059,10 +1092,11 @@ class DataLayer:
         print("Data saved to csv!")
 
     def load_data_csvs():
-        X = pd.read_csv("Data/LoadedData/X.csv")
-        y = pd.read_csv("Data/LoadedData/y.csv")['Target'].astype(int)  
-        X_with_metadata = pd.read_csv("Data/LoadedData/X_with_metadata.csv", parse_dates=['date'])
-
+        X = DataLayer._downcast(pd.read_csv("Data/LoadedData/X.csv"))
+        y = pd.read_csv("Data/LoadedData/y.csv")['Target'].astype('int8')
+        X_with_metadata = DataLayer._downcast(
+            pd.read_csv("Data/LoadedData/X_with_metadata.csv", parse_dates=['date'])
+        )
         return X, y, X_with_metadata
 
 

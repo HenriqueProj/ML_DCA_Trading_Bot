@@ -172,7 +172,7 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
     print("\nSaved: Data/walk_forward_scores.png")
 
 
-def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, best_params=None, min_members=400, horizon=14):
+def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, best_params=None, min_members=100, horizon=14):
     """
     Choose what to run by passing a mode string:
 

@@ -88,16 +88,11 @@ class Ensemble():
             eval_metric='logloss',
             random_state=42,
 
+            colsample_bytree=0.7,       # more column subsampling
+            eta=0.03,                   # slower learning
             max_depth=3,                # 4 -> 3, less capacity to memorize
-            eta=0.02,                   # slower learning
-            n_estimators=300,           # pair with early_stopping_rounds instead of fixing this
-            min_child_weight=50,        # 10 -> 50, forces leaves to need more samples
-            subsample=0.5,              # more row subsampling
-            colsample_bytree=0.5,       # more column subsampling
-            colsample_bylevel=0.5,      # add another subsampling axis
-            reg_alpha=0.5,              # 0.003 -> 0.5, meaningful L1
-            reg_lambda=5.0,             # 0.05 -> 5.0, meaningful L2
-            gamma=1.0,                  # minimum loss reduction to split — currently unset (=0)
+            min_child_weight=10,        # 10 -> 50, forces leaves to need more samples
+            subsample=0.7,              # more row subsampling
         )
         xgb_params.update(self.best_params.get('xgb', {}))  # <-- override with tuned values if present
 
@@ -258,7 +253,7 @@ class Ensemble():
                 model, param_dist,
                 cv=cv, scoring=scoring,
                 refit='sharpe',
-                n_iter=50, random_state=42, n_jobs=-1, verbose=1
+                n_iter=50, random_state=42, n_jobs=4, verbose=1
             )
             search.fit(X_train, y_train)
             results = pd.DataFrame(search.cv_results_)
@@ -290,7 +285,7 @@ class Ensemble():
                 model, param_dist,
                 cv=cv, scoring=scoring,
                 refit='sharpe',
-                n_iter=50, random_state=42, n_jobs=-1, verbose=1
+                n_iter=50, random_state=42, n_jobs=4, verbose=1
             )
             search.fit(X_train, y_train)
             results = pd.DataFrame(search.cv_results_)
@@ -393,7 +388,7 @@ class Ensemble():
                 model, param_grid,
                 cv=cv, scoring=scoring,
                 refit='sharpe',
-                n_jobs=-1, verbose=1
+                n_jobs=4, verbose=1
             )
             search.fit(X_train, y_train)
             results['xgb'] = pd.DataFrame(search.cv_results_)
@@ -426,7 +421,7 @@ class Ensemble():
                 model, param_grid,
                 cv=cv, scoring=scoring,
                 refit='sharpe',
-                n_jobs=-1, verbose=1
+                n_jobs=4, verbose=1
             )
             search.fit(X_train, y_train)
             results['rf'] = pd.DataFrame(search.cv_results_)
@@ -457,7 +452,7 @@ class Ensemble():
                 pipe, param_grid,
                 cv=cv, scoring=scoring,
                 refit='sharpe',
-                n_jobs=-1, verbose=1
+                n_jobs=4, verbose=1
             )
             search.fit(X_train, y_train)
             results['svm'] = pd.DataFrame(search.cv_results_)
