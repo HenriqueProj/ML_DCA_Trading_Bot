@@ -18,57 +18,101 @@ from functools import partial
 pd.set_option('display.max_colwidth', None)
 pd.set_option('display.max_columns', None)
 
-def sharpe_scorer(estimator, X, y, metadata=None, horizon=14):
-    pred = estimator.predict(X)
-    
-    # Align metadata to the current CV fold using positional index
-    meta_fold = metadata.loc[X.index].copy()  # <-- fix
-    meta_fold['pred'] = pred
-    meta_fold['future_return'] = (
-        meta_fold.groupby('Stock')['close']
-        .transform(lambda x: x.pct_change(horizon).shift(-horizon))
+MIN_TRADES = 50
+ANNUAL_TRADING_DAYS = 252
+
+
+def add_future_return(metadata, horizon=14, price_col="close",
+                      group_col="Stock", date_col="date"):
+    """Compute forward returns ONCE, on the full panel, before tuning.
+
+    Doing this inside a CV fold silently NaNs the last `horizon` rows of every
+    stock in that fold, and depends on the fold happening to be sorted by date
+    within each stock. Neither is guaranteed. Call this once and the scorers
+    just read the column.
+    """
+    md = metadata.sort_values([group_col, date_col]).copy()
+    md["future_return"] = (
+        md.groupby(group_col)[price_col]
+          .transform(lambda x: x.pct_change(horizon).shift(-horizon))
     )
-    
-    trades = meta_fold[meta_fold['pred'] == 1]['future_return'].dropna()
-    
-    if len(trades) < 50:
+    return md.reindex(metadata.index)
+
+
+def _portfolio_daily_returns(estimator, X, metadata, horizon, date_col="date"):
+    """<-- THIS is the aggregation step. Fold predictions -> ONE return series.
+
+    Pooling raw stock-day trades treats every name flagged on the same day as
+    an independent draw. They all share market beta, so the pooled std is far
+    too small and the Sharpe is inflated. Equal-weighting the cross-section
+    within each date collapses that into one portfolio observation per day.
+    """
+    meta_fold = metadata.loc[X.index].copy()
+    meta_fold["pred"] = estimator.predict(X)
+
+    if "future_return" not in meta_fold.columns:
+        raise KeyError("call add_future_return(metadata, horizon) before tuning")
+
+    # dates where a forward return is even computable (excludes the fold tail)
+    valid = meta_fold[meta_fold["future_return"].notna()]
+    if valid.empty:
+        return None
+
+    traded = valid[valid["pred"] == 1]
+    if len(traded) < MIN_TRADES:
+        return None
+
+    daily = traded.groupby(date_col)["future_return"].mean()
+    # flat (0.0) on days the model signalled nothing -- that is a real strategy
+    # outcome, not a missing observation, so it belongs in the vol estimate.
+    tradeable_dates = np.sort(valid[date_col].unique())
+    return daily.reindex(tradeable_dates, fill_value=0.0)
+
+
+def _nonoverlapping_slices(series, horizon):
+    """Yield the `horizon` phase-shifted non-overlapping subsamples.
+
+    A 14-day forward return sampled daily shares ~93% of its window with its
+    neighbour, so sqrt(252/horizon) annualisation is invalid on the full
+    series. Taking every horizon-th point restores independence; sweeping all
+    horizon start offsets uses the whole sample instead of discarding 13/14.
+    """
+    for phase in range(horizon):
+        sub = series.iloc[phase::horizon]
+        if len(sub) >= 3:
+            yield sub
+
+
+def sharpe_scorer(estimator, X, y, metadata=None, horizon=14):
+    daily = _portfolio_daily_returns(estimator, X, metadata, horizon)
+    if daily is None:
         return -999.0
-    
-    sharpe = (trades.mean() / (trades.std() + 1e-9)) * np.sqrt(252 / horizon)
-    return sharpe
+
+    ann = np.sqrt(ANNUAL_TRADING_DAYS / horizon)
+    vals = [
+        sub.mean() / (sub.std(ddof=1) + 1e-9) * ann
+        for sub in _nonoverlapping_slices(daily, horizon)
+    ]
+    return float(np.mean(vals)) if vals else -999.0
+
 
 def calmar_scorer(estimator, X, y, metadata=None, horizon=14):
-    pred = estimator.predict(X)
-    
-    # Same index alignment fix as sharpe_scorer
-    meta_fold = metadata.loc[X.index].copy()  # <-- was missing this
-    meta_fold['pred'] = pred
-    meta_fold['future_return'] = (
-        meta_fold.groupby('Stock')['close']
-        .transform(lambda x: x.pct_change(horizon).shift(-horizon))
-    )
-    
-    trades = meta_fold[meta_fold['pred'] == 1]['future_return'].dropna()
-    
-    if len(trades) < 50:
+    daily = _portfolio_daily_returns(estimator, X, metadata, horizon)
+    if daily is None:
         return -999.0
-    
-    trades = trades.clip(lower=-0.9999)  # guard log1p against ≤ -1
 
-    # ← Convert to plain numpy BEFORE log-space math.
-    # np.maximum.accumulate on a pandas Series triggers __array_ufunc__ dispatch,
-    # which can silently mis-compute the running max → log_cum − log_peak goes
-    # positive → exp overflows. Pure ndarray avoids the whole dispatch path.
-    arr      = np.log1p(trades.to_numpy(dtype=np.float64))
-    log_cum  = arr.cumsum()
-    log_peak = np.maximum.accumulate(log_cum)   # now guaranteed correct
-    max_dd   = (np.exp(log_cum - log_peak) - 1).min()   # always in (-1, 0]
-    
-    if max_dd == 0:
-        return -999.0
-    
-    annual_return = trades.mean() * (252 / horizon)
-    return annual_return / abs(max_dd)
+    vals = []
+    for sub in _nonoverlapping_slices(daily, horizon):
+        arr = np.log1p(sub.to_numpy(dtype=np.float64).clip(min=-0.9999))
+        log_cum = arr.cumsum()
+        log_peak = np.maximum.accumulate(log_cum)
+        max_dd = (np.exp(log_cum - log_peak) - 1).min()
+        if max_dd == 0:
+            continue
+        annual_return = sub.mean() * (ANNUAL_TRADING_DAYS / horizon)
+        vals.append(annual_return / abs(max_dd))
+
+    return float(np.mean(vals)) if vals else -999.0
 
 
 class Ensemble():
@@ -88,9 +132,9 @@ class Ensemble():
             eval_metric='logloss',
             random_state=42,
 
-            colsample_bytree=0.7,       # more column subsampling
-            eta=0.03,                   # slower learning
-            max_depth=3,                # 4 -> 3, less capacity to memorize
+            colsample_bytree=0.8,       # more column subsampling
+            eta=0.1,                   # slower learning
+            max_depth=5,                # 4 -> 3, less capacity to memorize
             min_child_weight=10,        # 10 -> 50, forces leaves to need more samples
             subsample=0.7,              # more row subsampling
         )
@@ -100,7 +144,7 @@ class Ensemble():
             random_state=42,
             class_weight='balanced_subsample',
 
-            max_depth=4,                # 9 -> 4
+            max_depth=5,                # 9 -> 4
             max_features='sqrt',        # log2 is very restrictive already but sqrt is more standard; test both
             min_samples_leaf=100,       # 30 -> 100, much larger leaves
             min_samples_split=200,      # add this explicitly
@@ -125,8 +169,13 @@ class Ensemble():
     def load_model(self, file):
         return joblib.load(file)
 
-    def fit(self,X,y):
-        return self
+    def fit(self, X, y):
+        # Deliberately not implemented. A no-op fit that returns self makes
+        # this wrapper silently usable in cross_val_score, where every fold
+        # would "train" a model already fitted on the full dataset.
+        raise NotImplementedError(
+            "Ensemble is pre-fitted; do not pass it to sklearn CV utilities."
+        )
     
     def predict(self, X):
         return self.ensemble.predict(X)
@@ -168,6 +217,7 @@ class Ensemble():
         return accuracy_score(y_test, y_pred)
 
 
+    @staticmethod
     def create_gap_in_folds(groups, n_splits=5, gap=15):
 
         dates = pd.to_datetime(groups)
@@ -202,6 +252,8 @@ class Ensemble():
     def tune(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon = 14):
     #def tune(self, X_train, y_train, models=['svm']):
         groups = X_with_metadata["date"]
+        # forward returns computed once on the full panel, not per fold
+        X_with_metadata = add_future_return(X_with_metadata, horizon=horizon)
 
         sharpe = partial(
             sharpe_scorer,
@@ -334,6 +386,8 @@ class Ensemble():
     def tune_grid(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon=14,
                   build_ensemble=True, file='ensemble_grid.joblib'):
         groups = X_with_metadata["date"]
+        # forward returns computed once on the full panel, not per fold
+        X_with_metadata = add_future_return(X_with_metadata, horizon=horizon)
 
         sharpe = partial(
             sharpe_scorer,
@@ -408,10 +462,10 @@ class Ensemble():
             # 4*3*2*2 = 48 combos * 5 folds = 240 fits, close to randomized search's 250
             # max_depth capped at 9 — depth 10 was overfitting
             param_grid = {
-                'max_depth':        [6, 7, 8, 9],
-                'n_estimators':     [300, 400, 500],
+                'max_depth':        [6, 9],
+                'n_estimators':     [300, 500],
                 'min_samples_leaf': [5, 8],
-                'class_weight':     ['balanced', 'balanced_subsample'],
+                'class_weight':     [None, 'balanced', 'balanced_subsample'],
             }
             model = RandomForestClassifier(
                 random_state=42,
