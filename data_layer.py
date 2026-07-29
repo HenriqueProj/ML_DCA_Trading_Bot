@@ -130,7 +130,7 @@ class DataLayer:
                 # The raw close/open/high/low columns have discontinuous cliffs at every
                 # split. adjusted_close is continuous, so rescale the whole OHLC bar by the
                 # same factor. This keeps each bar internally valid AND the series smooth.
-                """
+                
                 if "adjusted_close" in df.columns:
                     factor = df["close"] / df["adjusted_close"]
                     factor = factor.replace([np.inf, -np.inf], np.nan).ffill().bfill()
@@ -139,7 +139,7 @@ class DataLayer:
                             df[_col] = df[_col] / factor
                     df["close"] = df["adjusted_close"]
                     df["volume"] = df["volume"] * factor  # keep price*volume comparable
-                """
+                
                 # --- END SPLIT / DIVIDEND ADJUSTMENT ---
 
                 # --- CLEANING (unchanged from your pipeline) ---
@@ -970,14 +970,6 @@ class DataLayer:
             lambda x: x.pct_change(horizon).shift(-horizon)
         )
         df['Target'] = (future_returns > 0).astype(int)
-        """
-        # NEW — clean 50/50 per date, and drop the untradeable tail
-        df['_future_return'] = future_returns
-        df = df.dropna(subset=['_future_return'])          # kills the last `horizon` rows/stock
-        df['Target'] = (
-            df.groupby('date')['_future_return'].rank(pct=True) > 0.5
-        ).astype(int)
-        df = df.drop(columns='_future_return')
         
         feature_columns = [
             # Price-based
@@ -985,10 +977,10 @@ class DataLayer:
             #'high-low', 'close-open',
 
             # Moving Averages
-            #'SMA_20', 'SMA_50', 'SMA_200',
-            #'EMA_12', 'EMA_26', 'EMA_200',
-            'SMA_20_50_ratio', 'SMA_50_200_ratio', 
-            'EMA_12_26_ratio', 'EMA_50_200_ratio', 
+            'SMA_20', 'SMA_50', 'SMA_200',
+            'EMA_12', 'EMA_26', 'EMA_200',
+            #'SMA_20_50_ratio', 'SMA_50_200_ratio', 
+            #'EMA_12_26_ratio', 'EMA_50_200_ratio', 
 
             'SMA_50_slope', 'SMA_200_slope', 'EMA_200_slope',
 
@@ -999,12 +991,13 @@ class DataLayer:
             # removed: Williams_%R (never generated)
 
             # MACD (histogram)
-            'MACDh_12_26_9', 'MACD_histogram_change', 
-            # 'MACDs_12_26_9', 'MACD_signal_diff', 'MACD_12_26_9', 
+            'MACDh_12_26_9', 'MACD_12_26_9', #'MACDs_12_26_9',
+            #'MACD_histogram_change', 
+            # 'MACD_signal_diff', 
 
             # Volatility
-            'ATR_14', 'ATR_7', 'ATR_percent',
-            'BB_width',
+            #'ATR_14', 'ATR_7', 'ATR_percent',
+            #'BB_width',
             'BBP_20_2.0_2.0',
 
             # volume
@@ -1019,6 +1012,7 @@ class DataLayer:
         
         feature_columns.extend(FUNDAMENTAL_FEATURES)
 
+        """
         # Add lag features for key indicators
         for lag in [1, 2, 3, 4, 5]:
             df[f'Returns_lag_{lag}'] = df.groupby('Stock')['Returns'].shift(lag)
@@ -1028,7 +1022,8 @@ class DataLayer:
             #feature_columns.extend([f'Returns_lag_{lag}', f'RSI_lag_{lag}', 
             #                    f'BB_position_lag_{lag}'])
             feature_columns.extend([f'Returns_lag_{lag}'])
-        
+        """
+
         feat = feature_columns
         # % NaN per feature, worst first
         print((df[feat].isna().mean() * 100).round(1).sort_values(ascending=False).head(20))

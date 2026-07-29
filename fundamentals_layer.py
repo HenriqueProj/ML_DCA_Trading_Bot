@@ -49,8 +49,8 @@ FUNDAMENTAL_FEATURES = [
     "revenue_yoy",          # YoY growth of revenue_ttm (sales trend)
     "op_income_growth_1y",  # (op_ttm - op_ttm_4q_ago) / |revenue_ttm|  -> profit growth, sign-safe
     "op_income_growth_1q",  # (op_ttm - op_ttm_1q_ago) / |revenue_ttm|  -> near-term profit momentum
-    "op_margin_chg_1y",     # operating-margin change vs 4 quarters ago (margin expansion/contraction)
-    "op_margin_accel",      # change in the margin trend (2nd derivative) -> accelerating/decelerating
+    #"op_margin_chg_1y",     # operating-margin change vs 4 quarters ago (margin expansion/contraction)
+    #"op_margin_accel",      # change in the margin trend (2nd derivative) -> accelerating/decelerating
 ]
 
 

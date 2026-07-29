@@ -142,7 +142,7 @@ class Ensemble():
 
         rf_params = dict(
             random_state=42,
-            class_weight='balanced_subsample',
+            class_weight=None,
 
             max_depth=5,                # 9 -> 4
             max_features='sqrt',        # log2 is very restrictive already but sqrt is more standard; test both
@@ -424,11 +424,11 @@ class Ensemble():
             # ~48 combos * 5 folds = 240 fits, close to randomized search's 50*5=250
             # max_depth capped at 5 — depth 6 was overfitting
             param_grid = {
-                'eta':              [0.03, 0.1],
-                'max_depth':        [3, 4, 5],
-                'subsample':        [0.7, 0.8],
-                'colsample_bytree': [0.7, 0.8],
-                'min_child_weight': [3, 10],
+                'max_depth':        [2, 3, 4],          # shallower than you think for return prediction
+                'min_child_weight': [10, 40, 120],      # your real regularizer on noisy labels
+                'colsample_bytree': [0.4, 0.7],         # more aggressive than 0.7/0.8
+                'subsample':        [0.7],
+                'reg_lambda':       [1, 10, 100],       # push above default; drop reg_alpha entirely
             }
             model = xgb.XGBClassifier(
                 objective='binary:logistic',
@@ -462,10 +462,10 @@ class Ensemble():
             # 4*3*2*2 = 48 combos * 5 folds = 240 fits, close to randomized search's 250
             # max_depth capped at 9 — depth 10 was overfitting
             param_grid = {
-                'max_depth':        [6, 9],
-                'n_estimators':     [300, 500],
-                'min_samples_leaf': [5, 8],
-                'class_weight':     [None, 'balanced', 'balanced_subsample'],
+                'min_samples_leaf': [15, 100, 250],       # log-ish, revisits your old 30/100 regime
+                'max_features':     [0.15, 0.4, 'sqrt'],   # lower is better with correlated features
+                'max_samples':      [0.5, 1.0],             # bagging fraction: regularizes AND speeds fits
+                'class_weight':     ['balanced_subsample', None],
             }
             model = RandomForestClassifier(
                 random_state=42,

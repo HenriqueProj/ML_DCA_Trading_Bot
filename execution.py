@@ -238,6 +238,217 @@ def _print_stock_frequency_report(trade_log: list):
     print(f"  Overall avg P&L      : {sum(all_pnl)/len(all_pnl):+.2f}%")
     print("═" * 72)
 
+# ── Risk / performance metrics ────────────────────────────────────────────────
+TRADING_DAYS = 252
+
+
+def _to_returns(equity):
+    """Simple daily returns from an equity/level series (list or array)."""
+    eq = np.asarray(equity, dtype=float)
+    eq = eq[~np.isnan(eq)]
+    if len(eq) < 2:
+        return np.array([])
+    rets = eq[1:] / eq[:-1] - 1.0
+    return rets[np.isfinite(rets)]
+
+
+def max_drawdown(equity):
+    """
+    Maximum peak-to-trough decline of an equity curve.
+    Returns (mdd_fraction, peak_idx, trough_idx, recovery_idx or None).
+    mdd_fraction is negative (e.g. -0.234 = -23.4%).
+    """
+    eq = np.asarray(equity, dtype=float)
+    if len(eq) == 0:
+        return float("nan"), None, None, None
+    running_max = np.maximum.accumulate(eq)
+    dd = eq / running_max - 1.0
+    trough = int(np.argmin(dd))
+    peak = int(np.argmax(eq[: trough + 1])) if trough > 0 else 0
+    recovery = None
+    after = np.where(eq[trough:] >= eq[peak])[0]
+    if len(after):
+        recovery = int(trough + after[0])
+    return float(dd[trough]), peak, trough, recovery
+
+
+def sharpe_ratio(equity, rf_annual=0.0, periods_per_year=TRADING_DAYS):
+    """Annualised Sharpe ratio from an equity curve (arithmetic daily excess returns)."""
+    rets = _to_returns(equity)
+    if len(rets) < 2:
+        return float("nan")
+    rf_daily = (1.0 + rf_annual) ** (1.0 / periods_per_year) - 1.0
+    excess = rets - rf_daily
+    sd = excess.std(ddof=1)
+    if sd == 0:
+        return float("nan")
+    return float(excess.mean() / sd * math.sqrt(periods_per_year))
+
+
+def sortino_ratio(equity, rf_annual=0.0, periods_per_year=TRADING_DAYS):
+    rets = _to_returns(equity)
+    if len(rets) < 2:
+        return float("nan")
+    rf_daily = (1.0 + rf_annual) ** (1.0 / periods_per_year) - 1.0
+    excess = rets - rf_daily
+    downside = excess[excess < 0]
+    if len(downside) == 0:
+        return float("inf")
+    dd_std = math.sqrt((downside ** 2).mean())
+    if dd_std == 0:
+        return float("nan")
+    return float(excess.mean() / dd_std * math.sqrt(periods_per_year))
+
+
+def performance_stats(equity, dates=None, rf_annual=0.0, periods_per_year=TRADING_DAYS):
+    """Full metric bundle for one equity curve."""
+    eq = np.asarray(equity, dtype=float)
+    rets = _to_returns(eq)
+    n = len(rets)
+
+    if dates is not None and len(dates) >= 2:
+        years = (pd.Timestamp(dates[-1]) - pd.Timestamp(dates[0])).days / 365.25
+    else:
+        years = n / periods_per_year
+    years = years if years > 0 else float("nan")
+
+    total_ret = eq[-1] / eq[0] - 1.0 if len(eq) > 1 and eq[0] else float("nan")
+    cagr = (eq[-1] / eq[0]) ** (1.0 / years) - 1.0 if years == years and eq[0] > 0 else float("nan")
+    vol = float(rets.std(ddof=1) * math.sqrt(periods_per_year)) if n > 1 else float("nan")
+    mdd, peak_i, trough_i, rec_i = max_drawdown(eq)
+
+    return {
+        "days": len(eq),
+        "total_return": total_ret,
+        "cagr": cagr,
+        "vol": vol,
+        "sharpe": sharpe_ratio(eq, rf_annual, periods_per_year),
+        "sortino": sortino_ratio(eq, rf_annual, periods_per_year),
+        "max_drawdown": mdd,
+        "calmar": (cagr / abs(mdd)) if (mdd and mdd == mdd and mdd != 0) else float("nan"),
+        "dd_peak": None if peak_i is None or dates is None else dates[peak_i],
+        "dd_trough": None if trough_i is None or dates is None else dates[trough_i],
+        "dd_recovery": None if rec_i is None or dates is None else dates[rec_i],
+        "dd_length_days": None if (peak_i is None or trough_i is None) else trough_i - peak_i,
+        "best_day": float(rets.max()) if n else float("nan"),
+        "worst_day": float(rets.min()) if n else float("nan"),
+        "hit_rate": float((rets > 0).mean()) if n else float("nan"),
+    }
+
+
+def relative_stats(equity, benchmark, rf_annual=0.0, periods_per_year=TRADING_DAYS):
+    """Beta, alpha, tracking error and information ratio vs a benchmark curve."""
+    r_p = _to_returns(equity)
+    r_b = _to_returns(benchmark)
+    n = min(len(r_p), len(r_b))
+    if n < 2:
+        return {"beta": float("nan"), "alpha": float("nan"),
+                "tracking_error": float("nan"), "information_ratio": float("nan"),
+                "correlation": float("nan")}
+    r_p, r_b = r_p[-n:], r_b[-n:]
+    rf_daily = (1.0 + rf_annual) ** (1.0 / periods_per_year) - 1.0
+    var_b = r_b.var(ddof=1)
+    beta = float(np.cov(r_p, r_b, ddof=1)[0, 1] / var_b) if var_b else float("nan")
+    alpha_daily = (r_p - rf_daily).mean() - beta * (r_b - rf_daily).mean()
+    active = r_p - r_b
+    te = float(active.std(ddof=1) * math.sqrt(periods_per_year))
+    return {
+        "beta": beta,
+        "alpha": float((1 + alpha_daily) ** periods_per_year - 1),
+        "tracking_error": te,
+        "information_ratio": float(active.mean() / active.std(ddof=1) * math.sqrt(periods_per_year))
+        if active.std(ddof=1) else float("nan"),
+        "correlation": float(np.corrcoef(r_p, r_b)[0, 1]),
+    }
+
+
+def _pct(x):
+    return "n/a" if x != x else f"{x * 100:+.2f}%"
+
+
+def _num(x):
+    return "n/a" if x != x else f"{x:.2f}"
+
+
+def print_risk_report(dates, curves, rf_annual=0.0, benchmark_name="S&P basket"):
+    """
+    curves: dict {name: list of daily values}. The first entry is treated as the
+    strategy; `benchmark_name` (if present) is used for relative statistics.
+    Returns a dict {name: stats}.
+    """
+    stats = {name: performance_stats(eq, dates, rf_annual) for name, eq in curves.items()}
+
+    print("\n" + "=" * 88)
+    print(f"  RISK & RETURN REPORT   (risk-free = {rf_annual * 100:.2f}% annual, {TRADING_DAYS} trading days/yr)")
+    print("=" * 88)
+    header = f"  {'METRIC':<22}" + "".join(f"{name:>20}" for name in curves)
+    print(header)
+    print("  " + "-" * (22 + 20 * len(curves)))
+
+    rows = [
+        ("Total return", "total_return", _pct),
+        ("CAGR", "cagr", _pct),
+        ("Annualised vol", "vol", _pct),
+        ("Sharpe", "sharpe", _num),
+        ("Sortino", "sortino", _num),
+        ("Max drawdown", "max_drawdown", _pct),
+        ("Calmar", "calmar", _num),
+        ("Best day", "best_day", _pct),
+        ("Worst day", "worst_day", _pct),
+        ("Positive days", "hit_rate", _pct),
+    ]
+    for label, key, fmt in rows:
+        print(f"  {label:<22}" + "".join(f"{fmt(stats[name][key]):>20}" for name in curves))
+
+    for name in curves:
+        s = stats[name]
+        if s["dd_peak"] is not None:
+            peak = pd.Timestamp(s["dd_peak"]).date()
+            trough = pd.Timestamp(s["dd_trough"]).date()
+            rec = pd.Timestamp(s["dd_recovery"]).date() if s["dd_recovery"] is not None else "not recovered"
+            print(f"\n  {name}: worst drawdown {(_pct(s['max_drawdown']))} "
+                  f"from {peak} to {trough} (recovery: {rec})")
+
+    strategy_name = list(curves)[0]
+    if benchmark_name in curves and benchmark_name != strategy_name:
+        rel = relative_stats(curves[strategy_name], curves[benchmark_name], rf_annual)
+        print("\n  " + "-" * 60)
+        print(f"  {strategy_name} vs {benchmark_name}")
+        print("  " + "-" * 60)
+        print(f"    Excess return (total) : {_pct(stats[strategy_name]['total_return'] - stats[benchmark_name]['total_return'])}")
+        print(f"    Sharpe difference     : {_num(stats[strategy_name]['sharpe'] - stats[benchmark_name]['sharpe'])}")
+        print(f"    Drawdown difference   : {_pct(stats[strategy_name]['max_drawdown'] - stats[benchmark_name]['max_drawdown'])}")
+        print(f"    Beta                  : {_num(rel['beta'])}")
+        print(f"    Annualised alpha      : {_pct(rel['alpha'])}")
+        print(f"    Tracking error        : {_pct(rel['tracking_error'])}")
+        print(f"    Information ratio     : {_num(rel['information_ratio'])}")
+        print(f"    Correlation           : {_num(rel['correlation'])}")
+    print("=" * 88)
+    return stats
+
+
+def plot_drawdowns(dates, curves, save_path):
+    """Equity curves (top) and drawdown curves (bottom) for each series."""
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(14, 8), sharex=True,
+                                   gridspec_kw={"height_ratios": [2, 1]})
+    for name, eq in curves.items():
+        eq = np.asarray(eq, dtype=float)
+        ax1.plot(dates, eq, linewidth=1.3, label=name)
+        dd = eq / np.maximum.accumulate(eq) - 1.0
+        ax2.plot(dates, dd * 100, linewidth=1.1, label=name)
+    ax1.set_ylabel("Value (base 1 000)")
+    ax1.legend(fontsize=9)
+    ax1.grid(linestyle="--", linewidth=0.4, alpha=0.5)
+    ax2.set_ylabel("Drawdown (%)")
+    ax2.axhline(0, color="black", linewidth=0.8)
+    ax2.grid(linestyle="--", linewidth=0.4, alpha=0.5)
+    fig.autofmt_xdate()
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=150)
+    plt.close(fig)
+    print(f"Saved → {save_path}")
+
+
 class ExecutionLayer:
     def print_feature_importances(model, X_val, y_val, n_repeats=10):
         r = permutation_importance(
@@ -304,7 +515,7 @@ class ExecutionLayer:
 
         #for thresholds, tranches, allocation in combos:
         for thresholds, tranches in combos:
-            final_capital = ExecutionLayer.simulate_portfolio(
+            final_capital, _stats = ExecutionLayer.simulate_portfolio(
                 val_data,
                 dca_params={
                     'conf_low': thresholds[0],
@@ -369,7 +580,8 @@ class ExecutionLayer:
 
 
     def simulate_portfolio(df_, start_date=None, end_date=None, dca_params=None, 
-                           file='ensemble.joblib',  plots_dir='Data', graph_to_file=True, weighted_allocation=False):
+                           file='ensemble.joblib',  plots_dir='Data', graph_to_file=True, weighted_allocation=False,
+                           risk_free_rate=0.0):
 
         prices = pd.read_csv("Data/LoadedData/price_panel.csv", parse_dates=['date'])
         prices = prices.set_index(['Stock', 'date']).sort_index()
@@ -396,7 +608,7 @@ class ExecutionLayer:
         # Should NEVER happen
         if df_filtered.empty:
             print(f"No data found between {start_date} and {end_date}")
-            return
+            return None, None
             
         # Group by date - this automatically handles only dates with data
         ensemble = Ensemble(file=file)
@@ -724,6 +936,25 @@ class ExecutionLayer:
 
         _print_stock_frequency_report(trade_log)
 
+        # ── Risk metrics: strategy vs S&P basket ────────────────────────────────────
+        curves = {
+            "Portfolio":  portfolio,
+            "S&P basket": sp_prices,
+            "Mag7 basket": mag7_prices,
+        }
+        risk_stats = print_risk_report(unique_dates, curves,
+                                       rf_annual=risk_free_rate,
+                                       benchmark_name="S&P basket")
+        #if graph_to_file:
+        #    plot_drawdowns(unique_dates, curves, f'{plots_dir}/drawdowns.png')
+
+        pd.DataFrame({
+            "date": unique_dates,
+            "portfolio": portfolio,
+            "sp_basket": sp_prices,
+            "mag7_basket": mag7_prices,
+        }).to_csv(f'{plots_dir}/equity_curves.csv', index=False)
+
         # ── Plots ─────────────────────────────────────────────────────────────
         fig, ax = plt.subplots()
         ax.plot(unique_dates, portfolio, label="Portfolio")
@@ -739,4 +970,4 @@ class ExecutionLayer:
         #plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices,
         #                         save_path=f'{plots_dir}/entries_exits_vs_sp.png')
         
-        return capital
+        return capital, risk_stats
