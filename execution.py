@@ -38,6 +38,25 @@ def calculate_sp_value(date_prices):
     for entry in date_prices:
         value += entry["close"]
     return value
+
+
+def build_full_universe_benchmark(prices, unique_dates, base=1000):
+    """
+    Equal-weighted benchmark built from the FULL universe in `prices`
+    (Data/LoadedData/price_panel.csv) — i.e. every stock that survived
+    load_dataset()'s min_members/cleaning pass
+
+    Returns a list of basket values aligned 1:1 with `unique_dates`.
+    """
+    wide = prices['close'].unstack('Stock')
+    wide = wide.reindex(unique_dates)
+
+    daily_ret = wide.pct_change().mean(axis=1, skipna=True).fillna(0.0)
+
+    curve = (1 + daily_ret).cumprod() * base
+    if len(curve):
+        curve.iloc[0] = float(base)
+    return curve.tolist()
     
 
 def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices, save_path):
@@ -636,7 +655,9 @@ class ExecutionLayer:
         first_date_data = df_filtered[df_filtered['date'] == unique_dates[0]]
         stock_start_prices = {row['Stock']: row['close'] for _, row in first_date_data.iterrows()}
 
-        sp_prices      = []
+        # S&P benchmark: built once from the FULL universe (`prices`, loaded
+        # from price_panel.csv above)
+        sp_prices      = build_full_universe_benchmark(prices, unique_dates)
         portfolio      = []
         daily_entries  = []
         daily_exits    = []
@@ -872,15 +893,6 @@ class ExecutionLayer:
             daily_entries.append(len(day_buys))
             daily_exits.append(len(day_sells) + len(day_stop_losses))
 
-            normalized_prices = []
-            for _, row in date_data.iterrows():
-                stock = row['Stock']
-                if stock in stock_start_prices and stock_start_prices[stock] > 0:
-                    normalized_prices.append(row['close'] / stock_start_prices[stock])
-            if normalized_prices:
-                sp_prices.append((sum(normalized_prices) / len(normalized_prices)) * 1000)
-            else:
-                sp_prices.append(sp_prices[-1] if sp_prices else 1000)
 
             # ── Mag7 basket (average of available tickers, base 1 000) ──────────
             mag7_vals = []
