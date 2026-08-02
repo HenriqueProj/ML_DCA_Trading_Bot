@@ -6,19 +6,14 @@ import pandas as pd
 import pandas_ta as ta
 import numpy as np
 import json
-import sys
 
-from sklearn.cluster import KMeans
-from sklearn.preprocessing import StandardScaler
 from fundamentals_layer import attach_fundamentals, fill_missing_changes, FUNDAMENTAL_FEATURES
-# status constants
-PASS, WARN, FAIL, SKIP, INFO = "PASS", "WARN", "FAIL", "SKIP", "INFO"
-_ICON = {PASS: "✅", WARN: "⚠️", FAIL: "❌", SKIP: "⏭️", INFO: "ℹ️"}
 
 class DataLayer:
     TEST_SIZE = 0.2
 
     def _downcast(df):
+        """ Change float64 to 32 (minimal data loss) to avoid OOM errors """
         fcols = df.select_dtypes('float64').columns
         df[fcols] = df[fcols].astype('float32')
         """
@@ -84,13 +79,12 @@ class DataLayer:
         with open(membership_json_path, "r") as f:
             meta = json.load(f)
 
-        components = meta["HistoricalTickerComponents"]  # dict keyed by "0","1",...
+        components = meta["HistoricalTickerComponents"]
         # Normalize into a list of member dicts
         members = list(components.values())
         print(f"Found {len(members)} historical S&P 500 members in {membership_json_path}")
 
-        # Sentinel for "still a member"
-        COVERAGE_START = pd.DataFrame(components.values())["StartDate"].min()
+        # Sentinel for "still a member" (endDate = null / isActiveNow = 1)
         FUTURE = pd.Timestamp("2100-01-01")
 
         all_frames = []
@@ -106,8 +100,8 @@ class DataLayer:
                 continue
             start = pd.to_datetime(member["StartDate"])
             end = pd.to_datetime(member["EndDate"]) if member["EndDate"] else FUTURE
-            is_active_now = int(member.get("IsActiveNow", 0))
-            is_delisted   = int(member.get("IsDelisted", 0))
+            #is_active_now = int(member.get("IsActiveNow", 0))
+            #is_delisted   = int(member.get("IsDelisted", 0))
 
             file_path = os.path.join(dataset_path, f"{code}.US_prices.json")
             if not os.path.exists(file_path):
@@ -126,11 +120,9 @@ class DataLayer:
                 df["date"] = pd.to_datetime(df["date"])
                 df = df.sort_values("date").reset_index(drop=True)
 
-                # --- SPLIT / DIVIDEND ADJUSTMENT (must run BEFORE cleaning & features) ---
-                # The raw close/open/high/low columns have discontinuous cliffs at every
-                # split. adjusted_close is continuous, so rescale the whole OHLC bar by the
-                # same factor. This keeps each bar internally valid AND the series smooth.
-                
+                # --- SPLIT / DIVIDEND ADJUSTMENT ---
+                # The raw OHLC columns have discontinuities. 
+                # adjusted_close is continuous, so rescale the whole OHLC bar by the same factor.   
                 if "adjusted_close" in df.columns:
                     factor = df["close"] / df["adjusted_close"]
                     factor = factor.replace([np.inf, -np.inf], np.nan).ffill().bfill()
@@ -143,6 +135,7 @@ class DataLayer:
                 # --- END SPLIT / DIVIDEND ADJUSTMENT ---
 
                 # --- CLEANING (unchanged from your pipeline) ---
+                
                 # Step 1: fix interleaved ticker-reuse series
                 #df = DataLayer._fix_interleaved_series(df, code)
 
@@ -191,7 +184,7 @@ class DataLayer:
         all_stocks_df = pd.concat(all_frames, ignore_index=True)
 
         by_year = all_stocks_df.groupby(all_stocks_df["date"].dt.year)["Stock"].nunique()
-        print("FIRST COMPLETE YEAR: ", by_year)      # find the first year that sits near ~500
+        print("Members by year:\n", by_year)
 
         dropped = total_rows - kept_rows_clean
         drop_pct = round(dropped / total_rows * 100, 1) if total_rows > 0 else 0.0
@@ -202,12 +195,9 @@ class DataLayer:
 
         all_stocks_df = all_stocks_df.sort_values(["date", "Stock"]).reset_index(drop=True)
 
-        # Optional sanity check:
         daily_counts = all_stocks_df.groupby('date')['Stock'].nunique()
 
         # first day the universe is consistently "full"
-        # `min_members` is a tunable data-coverage knob: higher => require a more
-        # complete S&P universe, which pushes `full_from` LATER (less history).
         threshold = min_members
         full_from = daily_counts[daily_counts >= threshold].index.min()
 
@@ -216,8 +206,8 @@ class DataLayer:
         print(clean_df.groupby('date')['Stock'].nunique().describe())
         return DataLayer._downcast(clean_df)
 
-    # TRAIN TEST SPLIT FUNCTIONS
 
+    # TRAIN TEST SPLIT FUNCTIONS
     def split_data(X, y, X_with_metadata, horizon, test_size=TEST_SIZE, random_state=42, top_frac=0.5):        
         # Combine all data to ensure alignment
         if not X_with_metadata.index.equals(y.index):
@@ -244,7 +234,7 @@ class DataLayer:
 
         # --- Leakage fix: pick the volatility universe using TRAIN dates only ---
         # (Selecting the universe from the global 80% mark leaks future info into
-        #  earlier walk-forward folds.) Use the train/validation boundary as cutoff.
+        #  earlier walk-forward folds.) Train/validation boundary is the cutoff.
         universe_cutoff = validation_dates[0] if len(validation_dates) else test_dates[0]
         universe = DataLayer._select_volatility_universe(data, universe_cutoff, top_frac)
         train_data = train_data[train_data["Stock"].isin(universe)]
@@ -323,9 +313,9 @@ class DataLayer:
         train_data = train_data[train_data['Stock'].isin(universe)]
         test_data  = test_data[test_data['Stock'].isin(universe)]
 
-        # --- Leakage fix (purge/embargo): drop the last `horizon` training dates so
-        #     labels (which look `horizon` trading days ahead) cannot peek into the
-        #     test period. Mirrors the horizon gap already present in split_data. ---
+        # --- Leakage fix: drop the last `horizon` training dates so
+        #     labels cannot peek into the test period. 
+        #     Mirrors the horizon gap already present in split_data. ---
         train_unique_dates = np.array(sorted(train_data['date'].unique()))
         if horizon > 0 and len(train_unique_dates) > horizon:
             embargo_dates = set(train_unique_dates[-horizon:])
@@ -370,9 +360,7 @@ class DataLayer:
 
     def split_data_kfold_adjacent(X, y, X_with_metadata, fold: int, k: int = 5, random_state=42, top_frac=0.5, horizon: int = 14):
         """
-        Splits date range into k equal chunks. Train = chunk (fold-1), test = chunk (fold).
-        Each fold trains ONLY on the immediately preceding chunk — no expanding window,
-        no lookback window, just the adjacent prior slice.
+        Creates splits for fixed window walk-forward testing
         """
         assert 2 <= fold <= k, f"fold must be between 2 and {k} (fold 1 has no prior chunk to train on)"
 
@@ -403,9 +391,7 @@ class DataLayer:
         train_data = train_data[train_data['Stock'].isin(universe)]
         test_data  = test_data[test_data['Stock'].isin(universe)]
 
-        # --- Leakage fix (purge/embargo): drop the last `horizon` training dates so
-        #     labels (which look `horizon` trading days ahead) cannot peek into the
-        #     test period. Mirrors the horizon gap already present in split_data. ---
+        # --- Mirrors the horizon gap already present in split_data. ---
         train_unique_dates = np.array(sorted(train_data['date'].unique()))
         if horizon > 0 and len(train_unique_dates) > horizon:
             embargo_dates = set(train_unique_dates[-horizon:])
@@ -498,18 +484,14 @@ class DataLayer:
         # Convert to pandas Timestamp to access .date()
         print(f"Split date for volatility selection: {pd.Timestamp(split_date).date()}", flush=True)
 
-        # TODO: Adapt to track sp500 companies
-
         # 4. Select top {top_frac}% volatile stocks using data up to split_date
         selected_stocks = DataLayer.select_top_volatility_stocks(df, split_date, top_frac)
         df = df[df['Stock'].isin(selected_stocks)]
 
         return df
 
-    # TODO: Rever consoante especificação (incluindo feature_columns)
+
     def generate_features_for_stock(df):
-        # NOTE: Features removed because low feature importance scores
-        # Or not used for now (TODO: if readded, add in list of features!!!)
         if len(df) < 200:
             return df
         
@@ -607,35 +589,11 @@ class DataLayer:
         df['volume_Change'] = df['volume'].pct_change()     # volume change
         df['high-low'] = (df['high'] - df['low']) / df['close']           # Daily range, normalized
         df['close-open'] = (df['close'] - df['open']) / df['open']        # Daily change, normalized
-
         
         #print(df['Forward_PE_zscore'].describe())
         #print(df.groupby('date')['Forward_PE_zscore'].nunique().max())
         return df
 
-    def add_cross_sectional_features(df, base_features):
-        """
-        For each base feature, compute the stock's rank and z-score relative
-        to all other S&P stocks on that same date.
-        Returns (df_with_new_cols, list_of_new_column_names)
-        """
-        df = df.copy()
-        cs_columns = []
-
-        for col in base_features:
-            rank_col = f'{col}_cs_rank'
-            z_col = f'{col}_cs_zscore'
-
-            df[rank_col] = df.groupby('date')[col].rank(pct=True)
-
-            def _zscore(x):
-                std = x.std()
-                return (x - x.mean()) / std if std and std > 0 else x * 0
-            df[z_col] = df.groupby('date')[col].transform(_zscore)
-
-            cs_columns.extend([rank_col, z_col])
-
-        return df, cs_columns
 
     def generate_features(df):
         dfs = []
@@ -652,10 +610,7 @@ class DataLayer:
     def clean_data(df, feature_columns):
         """Row-wise cleaning only: replace infinite values with NaN and drop NaN rows.
 
-        NOTE: IQR outlier clipping is intentionally NOT done here. Fitting clip
-        bounds on the full dataframe (before splitting) leaks validation/test
-        distribution info into the training features. Clip bounds are instead
-        fit on the TRAIN split only (see fit_clip_bounds / apply_clip_bounds)
+        NOTE: IQR Clip bounds are not fit here, but on the TRAIN split only
         and the frozen bounds are applied to val/test inside split_data*.
         """
         # Replace infinite values with NaN
@@ -705,225 +660,6 @@ class DataLayer:
                 df[column] = df[column].clip(lower, upper)
         return df
 
-    def diag_enddate_semantics(membership_json_path, dataset_path):
-        """For removed tickers, compare the JSON EndDate to the last actual
-        trading date in the price file. If the price series consistently ends
-        ON EndDate, then <= end is correct (inclusive last-membership-day).
-        If it ends the day BEFORE EndDate, EndDate is the removal date -> use < end."""
-        with open(membership_json_path) as f:
-            meta = json.load(f)
-        deltas = []
-        for m in meta["HistoricalTickerComponents"].values():
-            if not m.get("EndDate") or int(m.get("IsActiveNow", 0)):
-                continue
-            code, end = m["Code"], pd.to_datetime(m["EndDate"])
-            fp = os.path.join(dataset_path, f"{code}.US_prices.json")
-            if not os.path.exists(fp):
-                continue
-            d = pd.read_json(fp)
-            if d.empty:
-                continue
-            last_trade = pd.to_datetime(d["date"]).max()
-            deltas.append((last_trade - end).days)
-        s = pd.Series(deltas)
-        print(s.describe())
-        print("mode delta (days, EndDate -> last available price):", s.mode().tolist())
-        return s
-
-    def diag_membership_consistency(all_stocks_df, membership_json_path):
-        #sp500 = DataLayer.track_sp500_companies(membership_json_path)  # interval form
-        violations = 0
-        for date, group in all_stocks_df.groupby("date"):
-            members = DataLayer.get_sp500_members_on_date(sp500, date)
-            extra = set(group["Stock"]) - members
-            if extra:
-                violations += len(extra)
-                print(f"{date.date()}: {len(extra)} non-members e.g. {list(extra)[:5]}")
-        print(f"TOTAL membership violations: {violations}")
-        assert violations == 0
-
-    def diag_daily_counts(all_stocks_df):
-        c = all_stocks_df.groupby("date")["Stock"].nunique()
-        print(c.describe())
-        # S&P 500 has had ~500 (±5) members historically; flag anomalies
-        low = c[c < 480]
-        print(f"days with <480 members: {len(low)}")
-        print(low.head(10))
-        return c
-
-    def diag_duplicates(all_stocks_df):
-        dup = all_stocks_df.duplicated(subset=["date", "Stock"], keep=False)
-        print(f"duplicate (date, Stock) rows: {dup.sum()}")
-        if dup.any():
-            print(all_stocks_df[dup].sort_values(["Stock", "date"]).head(10))
-        return all_stocks_df[dup]
-
-    def diag_ohlcv(all_stocks_df):
-        df = all_stocks_df
-        checks = {
-            "non_positive_close": (df["close"] <= 0).sum(),
-            "high_lt_low":        (df["high"] < df["low"]).sum(),
-            "close_gt_high":      (df["close"] > df["high"]).sum(),
-            "close_lt_low":       (df["close"] < df["low"]).sum(),
-            "null_close":         df["close"].isna().sum(),
-            "neg_volume":         (df["volume"] < 0).sum(),
-        }
-        print(checks)
-        return checks
-
-    def diag_file_coverage(membership_json_path, dataset_path):
-        with open(membership_json_path) as f:
-            meta = json.load(f)
-        codes = [m["Code"] for m in meta["HistoricalTickerComponents"].values()]
-        missing = [c for c in codes
-                if not os.path.exists(os.path.join(dataset_path, f"{c}.US_prices.json"))]
-        print(f"members={len(codes)}  missing_price_files={len(missing)} "
-            f"({len(missing)/len(codes)*100:.1f}%)")
-        print("examples:", missing[:15])
-        return missing
-
-    def diag_external_snapshot(all_stocks_df, date, known_members: set):
-        got = set(all_stocks_df[all_stocks_df["date"] == pd.Timestamp(date)]["Stock"])
-        print(f"{date}: got={len(got)} known={len(known_members)} "
-            f"missing={known_members - got} extra={got - known_members}")
-
-    def diag_json_integrity(membership_json_path):
-        with open(membership_json_path) as f:
-            meta = json.load(f)
-        members = list(meta["HistoricalTickerComponents"].values())
-
-        required = {"Code", "StartDate", "EndDate", "IsActiveNow", "IsDelisted"}
-        issues = {"missing_fields": [], "bad_start": [], "empty_code": []}
-        for m in members:
-            missing = required - m.keys()
-            if missing:
-                issues["missing_fields"].append((m.get("Code"), missing))
-            if not m.get("StartDate"):
-                issues["bad_start"].append(m.get("Code"))
-            if not m.get("Code"):
-                issues["empty_code"].append(m)
-        print(f"members={len(members)}  "
-            f"missing_fields={len(issues['missing_fields'])}  "
-            f"bad_start={len(issues['bad_start'])}  "
-            f"empty_code={len(issues['empty_code'])}")
-        print(issues)
-        return issues
-
-    def _print_report(results):
-        """Pretty-print the collected (check, status, detail) records."""
-        name_w = max(len(r[0]) for r in results)
-        print("n" + "═" * 78)
-        print(" DIAGNOSTIC REPORT ".center(78, "═"))
-        print("═" * 78)
-        for name, status, detail in results:
-            print(f" {_ICON[status]}  {status:<4}  {name:<{name_w}}  │  {detail}")
-        print("─" * 78)
-        counts = {s: sum(1 for _, st, _ in results if st == s) for s in (PASS, WARN, FAIL, SKIP, INFO)}
-        verdict = FAIL if counts[FAIL] else (WARN if (counts[WARN] or counts[SKIP]) else PASS)
-        summary = "  ".join(f"{_ICON[s]}{counts[s]}" for s in (PASS, WARN, FAIL, SKIP, INFO) if counts[s])
-        print(f" {summary}")
-        print(f" OVERALL: {verdict}" +
-        ("" if verdict == PASS else "  — see WARN/FAIL/SKIP rows above"))
-        print("═" * 78)
-        sys.stdout.flush()
-
-
-    def run_diagnostics(
-        all_stocks_df,
-        membership_json_path="Data/dados_tese/eodhd_index_constituents/GSPC.INDX_raw.json",
-        dataset_path="Data/dados_tese/eodhd_universe_cache/",
-        external_checks=None,     # list of (date, set_of_known_members)
-        hard_fail=True,           # raise on the membership-consistency assertion
-        min_members=100,          # coverage threshold for the daily-count check
-    ):
-        """
-        Run the full data-format diagnostic suite, then print a summary report.
-
-        Returns dict: {"results": [(check, status, detail), ...], "data": {...}}
-        """
-        results = []   # (check_name, status, detail)
-        data = {}      # raw returns, for programmatic use
-
-        def section(title):
-            print("\n" + "=" * 70); print(title); print("=" * 70); sys.stdout.flush()
-
-        def record(name, status, detail):
-            results.append((name, status, detail)); sys.stdout.flush()
-
-        # 1. JSON integrity
-        section("1. JSON schema & field integrity")
-        ji = DataLayer.diag_json_integrity(membership_json_path); data["json_integrity"] = ji
-        n_missing = len(ji["missing_fields"]); n_empty = len(ji["empty_code"]); n_badstart = len(ji["bad_start"])
-        if n_missing or n_empty:
-            record("JSON integrity", FAIL, f"{n_missing} missing-field, {n_empty} empty-code records")
-        elif n_badstart:
-            record("JSON integrity", PASS, f"{n_badstart} records with empty StartDate PAST-sentinel'd.")
-        # 2. EndDate semantics
-        section("2. EndDate boundary semantics (delisted tickers)")
-        s = DataLayer.diag_enddate_semantics(membership_json_path, dataset_path); data["enddate_semantics"] = s
-        mode = s.mode().tolist() if len(s) else []
-        if mode == [-1]:
-            record("EndDate semantics", PASS, f"mode delta = -1 → EndDate is EXCLUSIVE; use half-open [start, end)")
-        elif mode == [0]:
-            record("EndDate semantics", PASS, "mode delta = 0 → EndDate inclusive; <= end is correct")
-        else:
-            record("EndDate semantics", INFO, f"mode delta = {mode} (n={len(s)}); verify with IsDelisted-only filter")
-
-        # 3. File coverage
-        section("3. Member vs. price-file coverage")
-        missing = DataLayer.diag_file_coverage(membership_json_path, dataset_path); data["missing_files"] = missing
-        record("File coverage", PASS if len(missing) <= 10 else WARN,
-            f"{len(missing) - 10} member(s) with no price file")
-
-        # 4. Daily counts
-        section("4. Daily universe counts")
-        c = DataLayer.diag_daily_counts(all_stocks_df); data["daily_counts"] = c
-        low_days = int((c < min_members).sum())
-        record("Daily coverage", PASS if low_days == 0 else WARN,
-            f"median={int(c.median())}, max={int(c.max())}, days<{min_members}={low_days}/{len(c)}")
-
-        # 5. Duplicates
-        section("5. Duplicate (date, Stock) rows")
-        dup = DataLayer.diag_duplicates(all_stocks_df); data["duplicates"] = dup
-        record("Duplicates", PASS if len(dup) == 0 else FAIL, f"{len(dup)} duplicate (date, Stock) rows")
-
-        # 6. OHLCV
-        section("6. OHLCV sanity")
-        ohlcv = DataLayer.diag_ohlcv(all_stocks_df); data["ohlcv"] = ohlcv
-        bad = {k: int(v) for k, v in ohlcv.items() if v}
-        record("OHLCV sanity", PASS if not bad else FAIL, "clean" if not bad else str(bad))
-
-        # 7. External ground truth
-        section("7. External ground-truth snapshots")
-        if external_checks:
-            total_bad = 0
-            for date, known in external_checks:
-                got = set(all_stocks_df.loc[all_stocks_df["date"] == pd.Timestamp(date), "Stock"])
-                missing_m, extra_m = known - got, got - known
-                total_bad += len(missing_m) + len(extra_m)
-                print(f"{date}: got={len(got)} known={len(known)} "
-                    f"missing={len(missing_m)} extra={len(extra_m)}")
-            record("External truth", PASS if total_bad == 0 else FAIL,
-                f"{len(external_checks)} snapshot(s), {total_bad} mismatches")
-        else:
-            print("skipped (no external_checks provided)")
-            record("External truth", SKIP, "no external_checks provided — data not validated vs. reality")
-
-        """
-        # 8. Membership consistency (hard check, last)
-        section("8. Membership consistency (hard check)")
-        try:
-            diag_membership_consistency(all_stocks_df, membership_json_path)
-            record("Membership (no false positives)", PASS, "0 non-member rows")
-        except AssertionError as e:
-            record("Membership (no false positives)", FAIL, "non-member rows detected")
-            if hard_fail:
-                _print_report(results); raise
-        data["results"] = results
-        """
-
-        DataLayer._print_report(results)
-        return {"results": results, "data": data}
 
     # TODO: Adaptar ao desejado
     def load_and_prepare_data(create_splits=True, save_splits=True, horizon=14, top_frac=0.5, min_members=100):
@@ -933,19 +669,6 @@ class DataLayer:
         """
         
         df = DataLayer.load_dataset(min_members=min_members)
-        #DataLayer.run_diagnostics(df) 
-        # Filter to S&P 500 constituents per date
-        """
-        print("Filtering to S&P 500 constituents per date...")
-        sp500 = DataLayer.track_sp500_companies()
-        filtered_parts = []
-
-        for date, group in df.groupby('date'):
-            members = DataLayer.get_sp500_members_on_date(sp500, date)
-            filtered_parts.append(group[group['Stock'].isin(members)])
-
-        df = pd.concat(filtered_parts, ignore_index=True)
-        """
 
         price_panel = (
             df[['Stock', 'date', 'open', 'high', 'low', 'close', 'volume']]
@@ -954,12 +677,8 @@ class DataLayer:
         )
         price_panel.to_csv("Data/LoadedData/price_panel.csv", index=False)
         
-        # NOTE: Volatility-universe selection intentionally NOT done here anymore.
-        # It is performed inside the split functions so each walk-forward fold
+        # NOTE: Volatility-universe selection is performed inside the split functions so each walk-forward fold
         # chooses its universe using only data BEFORE that fold's test period.
-        # Selecting once here at the global 80% mark leaked future info into
-        # earlier folds. Per-stock features are universe-independent, so
-        # generating them on the full universe does not change feature values.
         print(f"Rows before cleaning (full universe): {len(df)}")
         df = DataLayer.generate_features(df)
 
@@ -1011,18 +730,6 @@ class DataLayer:
         ]
         
         feature_columns.extend(FUNDAMENTAL_FEATURES)
-
-        """
-        # Add lag features for key indicators
-        for lag in [1, 2, 3, 4, 5]:
-            df[f'Returns_lag_{lag}'] = df.groupby('Stock')['Returns'].shift(lag)
-            #df[f'RSI_lag_{lag}'] = df.groupby('Stock')['RSI_14'].shift(lag)
-            #df[f'BB_position_lag_{lag}'] = df.groupby('Stock')['BB_position'].shift(lag)
-
-            #feature_columns.extend([f'Returns_lag_{lag}', f'RSI_lag_{lag}', 
-            #                    f'BB_position_lag_{lag}'])
-            feature_columns.extend([f'Returns_lag_{lag}'])
-        """
 
         feat = feature_columns
         # % NaN per feature, worst first
@@ -1107,9 +814,7 @@ class DataLayer:
         """Point-in-time volatility universe (no lookahead).
 
         Selects the top-`top_frac` stocks by std of daily returns using ONLY
-        rows with date < cutoff_date. Intended to be called inside each split /
-        walk-forward fold with that fold's test_start_date (or train/val
-        boundary) as the cutoff, so the universe never depends on future data.
+        rows with date < cutoff_date.
         Returns a set of stock symbols.
         """
         hist = data[data['date'] < cutoff_date]
@@ -1126,33 +831,3 @@ class DataLayer:
             f"selected {len(selected)} stocks (top {top_frac*100:.0f}% by volatility)"
         )
         return selected
-    
-    """ Functions to track the S&P constituents on a given date """
-    """ CURRENTLY OUTDATED!!! """
-
-    def track_sp500_companies(path="Data/S&P500_Historical_Components_&_Changes(03-10-2025).csv"):
-        """
-        Loads a CSV with columns: date, tickers (string of S&P 500 members on that date)
-        Returns a dict: {pd.Timestamp -> set of tickers}
-        """
-        df = pd.read_csv(path, parse_dates=['date'])
-        constituents = {}
-        for _, row in df.iterrows():
-            tickers = set(t.strip() for t in row['tickers'].split(','))
-            constituents[row['date']] = tickers
-        return constituents
-
-    def get_sp500_members_on_date(constituents, date):
-        """
-        Returns the set of S&P 500 tickers for the closest available date <= given date.
-        constituents: dict returned by track_sp500_companies()
-        """
-        date = pd.Timestamp(date)
-        sorted_dates = sorted(constituents.keys())
-        
-        # Find the latest available date that is <= requested date
-        idx = bisect.bisect_right(sorted_dates, date) - 1
-        if idx < 0:
-            return set()  # date is before any known data
-        
-        return constituents[sorted_dates[idx]]

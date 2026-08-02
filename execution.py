@@ -804,14 +804,23 @@ class ExecutionLayer:
                         stop_loss_cooldown.pop(stock)
 
                     entry_price = row.get('open', 0)
-                    dca_positions[stock] = {
-                        "filled_shares":    dca_daily_allocation / entry_price,
-                        "pending_days":     dca_tranches - 1,
-                        "daily_investment": dca_daily_allocation,
-                        "entry_prices":     [entry_price],
-                        "first_buy":        date_str,
-                        "conf":             conf,
-                    }
+                    if dca_tranches <= 1:
+                        # ── No-tranche mode: whole allocation invested in one shot ──
+                        open_positions[stock] = {
+                            "Shares": dca_daily_allocation / entry_price,
+                            "Price":  entry_price,
+                            "Date":   date_str,
+                            "Conf":   conf,
+                        }
+                    else:
+                        dca_positions[stock] = {
+                            "filled_shares":    dca_daily_allocation / entry_price,
+                            "pending_days":     dca_tranches - 1,
+                            "daily_investment": dca_daily_allocation,
+                            "entry_prices":     [entry_price],
+                            "first_buy":        date_str,
+                            "conf":             conf,
+                        }
                     capital = floor2(capital - stock_allocation)
                     current_positions += 1
                     

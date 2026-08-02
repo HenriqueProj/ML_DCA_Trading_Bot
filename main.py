@@ -15,7 +15,7 @@ import pandas as pd
 # ── helpers ────────────────────────────────────────────────────────────────────
 
 def _fold_score(y_true, y_pred, y_proba) -> dict:
-    """Return a flat dict of scalar metrics for one fold / split."""
+    """Return metrics for one fold / split."""
     metrics = {
         "accuracy":  accuracy_score(y_true, y_pred),
         "f1_macro":  f1_score(y_true, y_pred, average="macro", zero_division=0),
@@ -111,7 +111,7 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
 
 # ── walk-forward ───────────────────────────────────────────────────────────────
 
-def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None, top_frac=0.5, horizon=14):
+def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None, top_frac=0.5, horizon=14, dca_params=None):
     X, y, X_with_metadata = DataLayer.load_data_csvs()
 
     all_scores: list[dict] = []
@@ -121,9 +121,13 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
         print(f"  WALK-FORWARD  fold {fold}/5")
         print(f"{'#'*60}")
 
-        #current_split = DataLayer.split_data_kfold_adjacent(
-        #    X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
-        #)
+        """
+        # Fixed window walk-forward
+        current_split = DataLayer.split_data_kfold_adjacent(
+            X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
+        )
+        """
+        # Expanding window walk-forward
         current_split = DataLayer.split_data_kfold(
             X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
         )
@@ -133,7 +137,7 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
             X=current_split['train']['X'],
             y=current_split['train']['y'],
             file=model_file,
-            best_params=best_params,   # <-- NEW: tuned hyperparams flow into every fold's model
+            best_params=best_params,
         )
 
         ExecutionLayer.simulate_portfolio(
@@ -141,7 +145,8 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
             file=model_file,
             plots_dir=f'Data/Tests/fold_{fold}',
             graph_to_file=graph_to_file,
-            weighted_allocation=weighted_allocation
+            weighted_allocation=weighted_allocation,
+            dca_params=dca_params
         )
 
         fold_scores = full_diagnostic(model, current_split, fold_label=str(fold))
@@ -151,6 +156,7 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
 
     _print_score_table(all_scores, title="Walk-forward score summary (all folds)")
 
+    """
     df = pd.DataFrame(all_scores).set_index("fold")
     metrics_to_plot = ["accuracy", "f1_macro", "roc_auc", "mcc"]
     available = [m for m in metrics_to_plot if m in df.columns]
@@ -170,28 +176,31 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
     plt.savefig("Data/walk_forward_scores.png", dpi=150)
     plt.close(fig)
     print("\nSaved: Data/walk_forward_scores.png")
+    """
 
 
-def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, best_params=None, min_members=100, horizon=14):
+def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, best_params=None, min_members=100, horizon=14, dca_params=None):
     """
     Choose what to run by passing a mode string:
 
-        "train"            - load fresh data, train, simulate, diagnostic
-        "sweep_horizons"   - train and evaluate across all prediction horizons
-                             (1, 5, 7, 14, 21, 30, 60 days); prints a full
-                             diagnostic for each so you can compare which
-                             horizon yields the most learnable signal
-        "sweep_member_thresholds" - regenerate data across several min_members
-                             universe-coverage thresholds and walk-forward each,
-                             reporting metrics ALONGSIDE coverage stats (start
-                             date, #dates, #rows). A data-coverage tradeoff, not
-                             a pure predictive hyperparameter (see NOTE printed).
-        "predict"          - load saved splits + pretrained model, simulate, diagnostic
-        "walk_forward"     - k-fold walk-forward portfolio simulation
-        "grid_search"      - grid search DCA params, then simulate with best params
-        "tune"             - Grid-search hyper-parameter tuning, then re-run
-                             train + walk_forward using the best params found
-        "importances"      - print feature importances
+        "train"                     - train and test model on whole dataset
+        "sweep_horizons"            - train and evaluate across all prediction horizons
+                                        (1, 5, 7, 14, 21, 30, 60 days)
+        "sweep_member_thresholds"   - regenerate data across several min_members
+                                        universe-coverage thresholds and walk-forward each
+        "predict"                   - load pre-saved splits and model + test
+        "walk_forward"              - k-fold walk-forward portfolio simulation 
+                                        (can choose between fixed and expanding window walk forward)
+        "grid_search"               - grid search DCA params, then test with best params
+        "tune"                      - Grid-search hyper-parameter tuning, then re-run
+                                        train + walk_forward using the best params found
+        "importances"               - print feature importances
+
+    dca_params: optional dict overriding the DCA/tranche configuration used by
+                the execution layer, e.g.
+                    {'conf_low': 0.55, 'conf_high': 0.75,
+                     'tranches_low': 1, 'tranches_mid': 1, 'tranches_high': 1}
+                sets a single tranche (no DCA: full allocation invested at once).
     """
     if mode == "train":
         splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac, min_members=min_members)
@@ -199,9 +208,9 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
         ensemble = Ensemble(
             X=splits['train']['X'],
             y=splits['train']['y'],
-            best_params=best_params,   # <-- NEW
+            best_params=best_params,
         )
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation, dca_params=dca_params)
         full_diagnostic(ensemble, splits)
 
     elif mode == "sweep_horizons":
@@ -217,7 +226,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
 
     elif mode == "sweep_horizons_walk_forward":
         horizons = [1, 5, 7, 14, 21, 30, 60]
-        summary_rows = []   # one row per (horizon, fold)
+        summary_rows = []
 
         for horizon in horizons:
             print(f"\n{'='*70}")
@@ -227,8 +236,8 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
             # Re-generate data with this horizon's labels and save to CSV
             DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, horizon=horizon, top_frac=top_frac, min_members=min_members)
 
-            # Load the FULL dataset so split_data_kfold can re-partition freely
-            X, y, X_with_metadata = DataLayer.load_data_csvs()   # ← was the broken block
+            # Load the full dataset so split_data_kfold can re-partition freely
+            X, y, X_with_metadata = DataLayer.load_data_csvs()
 
 
             horizon_scores = []
@@ -309,14 +318,8 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
 
     elif mode == "sweep_member_thresholds":
         # Sweep the minimum universe-size threshold used in load_dataset to pick
-        # the dataset start date. Higher threshold => a more complete S&P
-        # universe but a LATER start date (less history / fewer rows).
-        #
-        # IMPORTANT: this is a DATA-COVERAGE tradeoff, not a clean predictive
-        # hyperparameter. Metric differences across thresholds are partly
-        # confounded by the different time spans and sample sizes each threshold
-        # produces, so do NOT simply pick the threshold that maximizes backtest
-        # accuracy. Read the metrics together with the coverage columns.
+        # the dataset start date. Higher threshold => a more accurate S&P
+        # universe but less rows
         thresholds = [0, 100, 200, 300, 400, 450, 480, 500]
         summary_rows = []
 
@@ -325,8 +328,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
             print(f"  MIN_MEMBERS = {mm}")
             print(f"{'='*70}")
 
-            # Regenerate data with this membership threshold, then reload the
-            # full dataset so split_data_kfold can re-partition freely.
+            # Regenerate data with this membership threshold
             DataLayer.load_and_prepare_data(
                 create_splits=True, save_splits=True,
                 horizon=horizon, top_frac=top_frac, min_members=mm,
@@ -419,7 +421,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
         full_diagnostic(Ensemble(), splits)
 
     elif mode == "walk_forward":
-        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation, best_params=best_params, top_frac=top_frac)
+        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation, best_params=best_params, top_frac=top_frac, dca_params=dca_params)
 
     elif mode == "grid_search":
         splits = DataLayer.load_splits_from_csv()
