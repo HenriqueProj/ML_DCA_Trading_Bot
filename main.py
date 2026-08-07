@@ -1,3 +1,4 @@
+import os
 import matplotlib.pyplot as plt
 from sklearn.metrics import (
     accuracy_score, classification_report, confusion_matrix, ConfusionMatrixDisplay,
@@ -179,7 +180,118 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
     """
 
 
-def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, best_params=None, min_members=100, horizon=14, dca_params=None):
+# ── model comparison ────────────────────────────────────────────────────────────
+
+def compare_models(model_files: dict, graph_to_file=True, weighted_allocation=False,
+                    dca_params=None, plots_dir='Data/Compare'):
+    """
+    Head-to-head comparison of two (or more) saved models on the SAME held-out
+    test split: runs the full portfolio simulation for each, overlays their
+    equity curves against the shared S&P benchmark on one chart, and prints a
+    side-by-side table of both trading (risk/return) and classification metrics.
+
+    model_files : dict {label: path_to_joblib}, e.g.
+        {"Ensemble": "ensemble.joblib", "Best Ensemble": "best_ensemble.joblib"}
+    """
+    splits      = DataLayer.load_splits_from_csv()
+    X_test_meta = splits["test"]["X_with_metadata"]
+
+    os.makedirs(plots_dir, exist_ok=True)
+
+    results = {}
+    for label, model_file in model_files.items():
+        sub_dir = f'{plots_dir}/{label.replace(" ", "_")}'
+        print(f"\n{'#'*70}")
+        print(f"  SIMULATING: {label}  ({model_file})")
+        print(f"{'#'*70}")
+
+        capital, risk_stats = ExecutionLayer.simulate_portfolio(
+            X_test_meta,
+            file=model_file,
+            plots_dir=sub_dir,
+            graph_to_file=graph_to_file,
+            weighted_allocation=weighted_allocation,
+            dca_params=dca_params,
+        )
+
+        # Classification diagnostics on the same test split
+        clf_scores = full_diagnostic(Ensemble(file=model_file), splits, fold_label=label)
+
+        equity_df = pd.read_csv(f'{sub_dir}/equity_curves.csv', parse_dates=['date'])
+
+        results[label] = {
+            "capital":    capital,
+            "risk_stats": risk_stats,
+            "clf_scores": clf_scores,
+            "equity":     equity_df,
+        }
+
+    # ── Combined overlay chart: every model's portfolio vs ONE shared S&P line ──
+    first_label = next(iter(results))
+    colors = plt.cm.tab10.colors
+
+    fig, ax = plt.subplots(figsize=(14, 6))
+    for i, (label, res) in enumerate(results.items()):
+        ax.plot(res["equity"]["date"], res["equity"]["portfolio"],
+                 label=label, color=colors[i % 10], linewidth=1.8)
+
+    shared_dates = results[first_label]["equity"]["date"]
+    ax.plot(shared_dates, results[first_label]["equity"]["sp_basket"],
+             label="S&P basket", color="black", linestyle="--", linewidth=1.4)
+    #ax.plot(shared_dates, results[first_label]["equity"]["mag7_basket"],
+    #         label="Mag7 basket", color="gray", linestyle=":", linewidth=1.1)
+
+    ax.set_title("Model comparison: portfolio value vs S&P 500")
+    ax.set_ylabel("Value (base 1,000)")
+    ax.legend(loc="upper left")
+    ax.grid(linestyle="--", linewidth=0.4, alpha=0.5)
+    fig.autofmt_xdate()
+    fig.tight_layout()
+
+    combo_path = f'{plots_dir}/model_comparison_vs_sp500.png'
+    if graph_to_file:
+        fig.savefig(combo_path, dpi=150)
+        print(f"\nSaved combined comparison chart -> {combo_path}")
+    else:
+        plt.show()
+    plt.close(fig)
+
+    # ── Side-by-side summary table ──────────────────────────────────────────────
+    summary_rows = []
+    for label, res in results.items():
+        rs = res["risk_stats"]["Portfolio"]
+        cs = res["clf_scores"]
+        summary_rows.append({
+            "model":         label,
+            "final_capital": res["capital"],
+            "total_return":  rs["total_return"],
+            "cagr":          rs["cagr"],
+            "sharpe":        rs["sharpe"],
+            "sortino":       rs["sortino"],
+            "max_drawdown":  rs["max_drawdown"],
+            "accuracy":      cs["accuracy"],
+            "roc_auc":       cs["roc_auc"],
+            "mcc":           cs["mcc"],
+            "f1_up":         cs["f1_up"],
+        })
+    summary_df = pd.DataFrame(summary_rows).set_index("model")
+
+    sp_stats = results[first_label]["risk_stats"]["S&P basket"]
+
+    print("\n" + "=" * 100)
+    print("  MODEL COMPARISON SUMMARY  (same test window for both models)")
+    print("=" * 100)
+    print(summary_df.to_string(float_format="{:.4f}".format))
+    print("-" * 100)
+    print(f"  S&P basket (shared benchmark) -> total_return={sp_stats['total_return']*100:+.2f}%  "
+          f"CAGR={sp_stats['cagr']*100:+.2f}%  Sharpe={sp_stats['sharpe']:.2f}  "
+          f"Max DD={sp_stats['max_drawdown']*100:+.2f}%")
+    print("=" * 100)
+
+    return results
+
+
+def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, best_params=None, min_members=100, horizon=14, dca_params=None, model_files=None):
     """
     Choose what to run by passing a mode string:
 
@@ -195,6 +307,11 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
         "tune"                      - Grid-search hyper-parameter tuning, then re-run
                                         train + walk_forward using the best params found
         "importances"               - print feature importances
+        "compare_models"             - run 2+ saved models on the same test split,
+                                        overlay equity curves vs S&P, print a
+                                        side-by-side metrics table
+                                        (pass model_files={label: path.joblib, ...}
+                                        to override the default pair)
 
     dca_params: optional dict overriding the DCA/tranche configuration used by
                 the execution layer, e.g.
@@ -425,26 +542,23 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
 
     elif mode == "grid_search":
         splits = DataLayer.load_splits_from_csv()
-        best_dca_params, _ = ExecutionLayer.grid_search_dca_params(splits["test"]["X_with_metadata"])
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], dca_params=best_dca_params, graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
+        best_dca_params, _ = ExecutionLayer.grid_search_dca_params(splits["validation"]["X_with_metadata"])
+        ExecutionLayer.simulate_portfolio(splits["validation"]["X_with_metadata"], dca_params=best_dca_params, graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
 
     elif mode == "tune":
         # 1. Tune hyperparameters via grid search
         splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac, min_members=min_members)
-        _, tuned_params = Ensemble(tune=True).tune_grid(
+        """ Uncomment for discrete grid-search (not optimal)
+        #_, tuned_params = Ensemble(tune=True).tune_grid(
+        #    splits["train"]["X"], splits["train"]["y"], splits["train"]["X_with_metadata"]
+        #)
+        """
+        # Continuous search space tuning using Optuna
+        tuned_params = Ensemble(tune=True).tune(
             splits["train"]["X"], splits["train"]["y"], splits["train"]["X_with_metadata"]
         )
-
-        print(f"\nBest params found: {tuned_params}")
-        print("Re-running train + walk_forward with the tuned model...\n")
-
-        # 2. Re-run train using the tuned hyperparameters
-        run("train", top_frac=top_frac, graph_to_file=graph_to_file,
-            weighted_allocation=weighted_allocation, best_params=tuned_params)
-
-        # 3. Re-run walk_forward using the same tuned hyperparameters
-        run("walk_forward", top_frac=top_frac, graph_to_file=graph_to_file,
-            weighted_allocation=weighted_allocation, best_params=tuned_params)
+        #print(f"\nBest params found: {tuned_params}")
+        print(f"\nTuning results:\n{tuned_params}")
 
     elif mode == "importances":
         splits = DataLayer.load_splits_from_csv()
@@ -454,11 +568,24 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
             y_val=splits["validation"]["y"],
         )
 
+    elif mode == "compare_models":
+        if model_files is None:
+            model_files = {
+                "Ensemble":      "ensemble.joblib",
+                "Best Ensemble": "best_ensemble.joblib",
+            }
+        compare_models(
+            model_files,
+            graph_to_file=graph_to_file,
+            weighted_allocation=weighted_allocation,
+            dca_params=dca_params,
+        )
+
     else:
         raise ValueError(
             f"Unknown mode '{mode}'. "
             f"Valid options: train | predict | walk_forward | grid_search | tune | "
-            f"sweep_horizons | sweep_member_thresholds | importances"
+            f"sweep_horizons | sweep_member_thresholds | importances | compare_models"
         )
 
 
@@ -468,7 +595,8 @@ if __name__ == "__main__":
     #run("sweep_horizons")
     #run("sweep_horizons_walk_forward")
     #run("sweep_member_thresholds")
-    run("walk_forward")
+    #run("walk_forward")
     #run("grid_search")
     #run("tune")
-    run("importances")
+    #run("importances")
+    run("compare_models") 

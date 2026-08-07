@@ -1,14 +1,12 @@
 import xgboost as xgb
 from sklearn.ensemble import RandomForestClassifier, VotingClassifier
-from sklearn import svm
-from sklearn.metrics import accuracy_score, make_scorer, f1_score, roc_auc_score
-from sklearn.utils.class_weight import compute_sample_weight
+from sklearn.metrics import accuracy_score, get_scorer
 
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import cross_val_score, StratifiedKFold, TimeSeriesSplit, RandomizedSearchCV, GridSearchCV
+from sklearn.model_selection import GridSearchCV
 
-from scipy.stats import loguniform, randint, uniform
+import optuna
+from optuna.samplers import TPESampler
+
 import pandas as pd
 import numpy as np
 import joblib
@@ -157,7 +155,6 @@ class Ensemble():
         rf_model  = RandomForestClassifier(**rf_params)
 
         ensemble = VotingClassifier(
-            #estimators=[('rf', rf_model), ('svm', svm_model), ('xgb', xgb_model)],
             estimators=[('rf', rf_model), ('xgb', xgb_model)],
             voting='soft',  
         )
@@ -249,8 +246,32 @@ class Ensemble():
             if len(train_idx) and len(test_idx):
                 yield train_idx, test_idx
 
-    def tune(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon = 14):
-    #def tune(self, X_train, y_train, models=['svm']):
+    def tune(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon=14):
+        """Optuna-based tuner.
+
+        Search space mirrors tune_grid's param_grid for each model, but every
+        grid point is widened into a continuous (or broader categorical) range
+        so Optuna's TPE sampler can explore between -- and a bit beyond -- the
+        grid's corners instead of only ever landing exactly on them. The one
+        deliberate exception is xgb's max_depth: tune_grid's own comments note
+        that depth 6 already overfit during the original randomized search, so
+        the widened range stops at 5 instead of repeating that.
+
+        n_trials per model is set to the number of combinations tune_grid
+        evaluates for that same model, so both tuners search a comparable
+        "iterations" budget (n_trials folds-fits == combos folds-fits):
+            xgb: 3 * 3 * 2 * 1 * 3 = 54 combos -> n_trials=54
+            rf:  3 * 3 * 2 * 2     = 36 combos -> n_trials=36
+
+        Every trial is scored exactly like GridSearchCV would score it: fit on
+        each train fold of the gapped CV, evaluate on the held-out fold with
+        the same scorers used elsewhere (sharpe, calmar, balanced_accuracy,
+        roc_auc, accuracy). Optuna always maximizes sharpe -- matching
+        tune_grid's refit='sharpe' -- regardless of which columns get printed
+        for reference.
+        """
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+
         groups = X_with_metadata["date"]
         # forward returns computed once on the full panel, not per fold
         X_with_metadata = add_future_return(X_with_metadata, horizon=horizon)
@@ -258,12 +279,12 @@ class Ensemble():
         sharpe = partial(
             sharpe_scorer,
             metadata=X_with_metadata,  # pass metadata here
-            horizon=horizon, 
+            horizon=horizon,
         )
         calmar = partial(
             calmar_scorer,
             metadata=X_with_metadata,
-            horizon=horizon, 
+            horizon=horizon,
         )
 
         scoring = {
@@ -282,107 +303,99 @@ class Ensemble():
             )
         )
 
+        def evaluate(model_ctor, params):
+            """Fit model_ctor(**params) on each train fold, score on the held-out
+            fold. This is the manual equivalent of what GridSearchCV/RandomizedSearchCV
+            do internally, so the same custom scorers (sharpe/calmar) plug in unchanged.
+            """
+            fold_scores = {name: [] for name in scoring}
+            for train_idx, test_idx in cv:
+                X_tr, y_tr = X_train.iloc[train_idx], y_train.iloc[train_idx]
+                X_te, y_te = X_train.iloc[test_idx],  y_train.iloc[test_idx]
+
+                model = model_ctor(**params)
+                model.fit(X_tr, y_tr)
+
+                for name, scorer in scoring.items():
+                    fn = scorer if callable(scorer) else get_scorer(scorer)
+                    fold_scores[name].append(fn(model, X_te, y_te))
+
+            return {name: float(np.mean(vals)) for name, vals in fold_scores.items()}
+
+        def run_study(objective, n_trials, name):
+            study = optuna.create_study(direction='maximize', sampler=TPESampler(seed=42))
+            study.optimize(objective, n_trials=n_trials, show_progress_bar=True)
+
+            rows = []
+            for t in study.trials:
+                if t.value is None:  # pruned / failed trials, if any
+                    continue
+                row = {f'mean_test_{k}': v for k, v in t.user_attrs.get('scores', {}).items()}
+                row['params'] = t.params
+                rows.append(row)
+            df = pd.DataFrame(rows)
+
+            print(f"\n{name} best sharpe: {study.best_value:.4f}")
+            print(f"{name} best params: {study.best_params}")
+            print(df[[
+                'mean_test_sharpe',
+                'mean_test_calmar',
+                'mean_test_balanced_accuracy',
+                'mean_test_roc_auc',
+                'mean_test_accuracy',
+                'params'
+            ]].sort_values('mean_test_sharpe', ascending=False).to_string())
+
+            return df
+
         results = {}
- 
+
         if 'xgb' in models:
-            print("\nTuning xgb...", flush=True)
-            param_dist = {
-                'eta':              loguniform(0.01, 0.3),
-                'max_depth':        randint(3, 6),
-                'subsample':        uniform(0.6, 0.4),
-                'colsample_bytree': uniform(0.6, 0.4),
-                'min_child_weight': randint(1, 21),
-                'reg_alpha':        loguniform(1e-2, 10),
-                'reg_lambda':       loguniform(1e-2, 10),
-                'n_estimators':     randint(300, 751),
-            }
-            model = xgb.XGBClassifier(
-                objective='binary:logistic',
-                eval_metric='logloss',
-                random_state=42
-            )
-            search = RandomizedSearchCV(
-                model, param_dist,
-                cv=cv, scoring=scoring,
-                refit='sharpe',
-                n_iter=50, random_state=42, n_jobs=4, verbose=1
-            )
-            search.fit(X_train, y_train)
-            results = pd.DataFrame(search.cv_results_)
+            print("\nTuning xgb (optuna)...", flush=True)
 
-            # Columns like: mean_test_f1, mean_test_roc_auc, mean_test_average_precision...
-            print(results[[
-                'mean_test_sharpe',
-                'mean_test_calmar',
-                'mean_test_balanced_accuracy',
-                'mean_test_roc_auc',
-                'mean_test_accuracy',
-                'params'
-            ]].sort_values('mean_test_sharpe', ascending=False).to_string())
-        
+            def xgb_objective(trial):
+                params = dict(
+                    objective='binary:logistic',
+                    eval_metric='logloss',
+                    random_state=42,
+                    n_estimators=500,
+                    reg_alpha=0.01,
+                    max_depth=trial.suggest_int('max_depth', 2, 5),                              # grid: {2,3,4}
+                    min_child_weight=trial.suggest_float('min_child_weight', 5, 200, log=True),   # grid: {10,40,120}
+                    colsample_bytree=trial.suggest_float('colsample_bytree', 0.3, 0.9),           # grid: {0.4,0.7}
+                    subsample=trial.suggest_float('subsample', 0.5, 0.95),                        # grid: {0.7}
+                    reg_lambda=trial.suggest_float('reg_lambda', 0.1, 300, log=True),              # grid: {1,10,100}
+                )
+                scores = evaluate(xgb.XGBClassifier, params)
+                trial.set_user_attr('scores', scores)
+                return scores['sharpe']
+
+            results['xgb'] = run_study(xgb_objective, n_trials=54, name='xgb')
+
         if 'rf' in models:
-            print("\nTuning rf...", flush=True)
-            param_dist = {
-                'max_depth':        randint(5, 10),
-                'n_estimators':     randint(300, 501),
-                'min_samples_leaf': randint(3, 11),
-                'class_weight': ['balanced', 'balanced_subsample', None],
-                'max_features':     ['sqrt', 'log2', 0.5],
-            }
-            model = RandomForestClassifier(
-                class_weight='balanced',
-                random_state=42
-            )
-            search = RandomizedSearchCV(
-                model, param_dist,
-                cv=cv, scoring=scoring,
-                refit='sharpe',
-                n_iter=50, random_state=42, n_jobs=4, verbose=1
-            )
-            search.fit(X_train, y_train)
-            results = pd.DataFrame(search.cv_results_)
+            print("\nTuning rf (optuna)...", flush=True)
 
-            # Columns like: mean_test_f1, mean_test_roc_auc, mean_test_average_precision...
-            print(results[[
-                'mean_test_sharpe',
-                'mean_test_calmar',
-                'mean_test_balanced_accuracy',
-                'mean_test_roc_auc',
-                'mean_test_accuracy',
-                'params'
-            ]].sort_values('mean_test_sharpe', ascending=False).to_string())
-        
-        if 'svm' in models:
-            print("\nTuning svm...", flush=True)
-            pipe = make_pipeline(
-                StandardScaler(),
-                svm.SVC(kernel='rbf', probability=True, random_state=42, cache_size=1000)
-            )
-            param_dist = {
-                'svc__C':        loguniform(1e-3, 1000),
-                'svc__gamma':    loguniform(1e-4, 10),
-                'svc__max_iter': randint(1000, 5000),
-            }
-            search = RandomizedSearchCV(
-                pipe, param_dist,
-                cv=cv, scoring=scoring,
-                refit='sharpe',
-                n_iter=20, random_state=42, verbose=1
-            )
-            search.fit(X_train, y_train)
-            results = pd.DataFrame(search.cv_results_)
+            def rf_objective(trial):
+                params = dict(
+                    random_state=42,
+                    min_samples_leaf=trial.suggest_int('min_samples_leaf', 8, 350, log=True),   # grid: {15,100,250}
+                    max_features=trial.suggest_categorical(
+                        'max_features',
+                        [0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 'sqrt', 'log2']                     # grid: {0.15,0.4,'sqrt'}
+                    ),
+                    max_samples=trial.suggest_float('max_samples', 0.3, 1.0),                     # grid: {0.5,1.0}
+                    class_weight=trial.suggest_categorical(
+                        'class_weight', ['balanced', 'balanced_subsample', None]                  # grid: {'balanced_subsample',None}
+                    ),
+                )
+                scores = evaluate(RandomForestClassifier, params)
+                trial.set_user_attr('scores', scores)
+                return scores['sharpe']
 
-            # Columns like: mean_test_f1, mean_test_roc_auc, mean_test_average_precision...
-            print(results[[
-                'mean_test_average_precision',
-                'mean_test_f1',
-                'mean_test_roc_auc',
-                'mean_test_balanced_accuracy',
-                'params'
-            ]].sort_values('mean_test_average_precision', ascending=False).to_string())
-            
+            results['rf'] = run_study(rf_objective, n_trials=36, name='rf')
+
         return results
-    
+
     def tune_grid(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon=14,
                   build_ensemble=True, file='ensemble_grid.joblib'):
         groups = X_with_metadata["date"]
@@ -487,35 +500,6 @@ class Ensemble():
                 'mean_test_balanced_accuracy',
                 'mean_test_roc_auc',
                 'mean_test_accuracy',
-                'params'
-            ]].sort_values('mean_test_sharpe', ascending=False).to_string())
-
-        if 'svm' in models:
-            print("\nGrid-searching svm...", flush=True)
-            # 4*3*2 = 24 combos, close to randomized search's n_iter=20
-            pipe = make_pipeline(
-                StandardScaler(),
-                svm.SVC(kernel='rbf', probability=True, random_state=42, cache_size=1000)
-            )
-            param_grid = {
-                'svc__C':        [0.01, 0.1, 1, 10],
-                'svc__gamma':    [0.01, 0.1, 1],
-                'svc__max_iter': [1500, 3000],
-            }
-            search = GridSearchCV(
-                pipe, param_grid,
-                cv=cv, scoring=scoring,
-                refit='sharpe',
-                n_jobs=4, verbose=1
-            )
-            search.fit(X_train, y_train)
-            results['svm'] = pd.DataFrame(search.cv_results_)
-            best_estimators['svm'] = search.best_estimator_
-
-            print(results['svm'][[
-                'mean_test_average_precision' if 'mean_test_average_precision' in results['svm'] else 'mean_test_sharpe',
-                'mean_test_balanced_accuracy',
-                'mean_test_roc_auc',
                 'params'
             ]].sort_values('mean_test_sharpe', ascending=False).to_string())
 
