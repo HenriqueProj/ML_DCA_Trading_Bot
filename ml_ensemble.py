@@ -16,7 +16,7 @@ from functools import partial
 pd.set_option('display.max_colwidth', None)
 pd.set_option('display.max_columns', None)
 
-MIN_TRADES = 50
+MIN_TRADES = 100
 ANNUAL_TRADING_DAYS = 252
 
 
@@ -130,23 +130,26 @@ class Ensemble():
             eval_metric='logloss',
             random_state=42,
 
-            colsample_bytree=0.8,       # more column subsampling
-            eta=0.1,                   # slower learning
-            max_depth=5,                # 4 -> 3, less capacity to memorize
-            min_child_weight=10,        # 10 -> 50, forces leaves to need more samples
-            subsample=0.7,              # more row subsampling
+            n_estimators = 100,
+            eta=0.08391443937750391,
+            max_depth=6,
+            min_child_weight=178.66237424496816,
+            colsample_bytree=0.3535229285552793,
+            subsample=0.7107415639377032,
+            reg_alpha=0.0005052138353225115,
+            reg_lambda=63.790132662168396,
         )
         xgb_params.update(self.best_params.get('xgb', {}))  # <-- override with tuned values if present
 
         rf_params = dict(
             random_state=42,
-            class_weight=None,
 
-            max_depth=5,                # 9 -> 4
-            max_features='sqrt',        # log2 is very restrictive already but sqrt is more standard; test both
-            min_samples_leaf=100,       # 30 -> 100, much larger leaves
-            min_samples_split=200,      # add this explicitly
-            n_estimators=500,           # more trees to compensate for shallower depth
+            n_estimators=800,
+            class_weight='balanced_subsample',
+            max_depth=2,
+            max_features=0.6,
+            min_samples_leaf=140,
+            min_samples_split=100,
         )
 
         rf_params.update(self.best_params.get('rf', {}))
@@ -358,19 +361,40 @@ class Ensemble():
                     objective='binary:logistic',
                     eval_metric='logloss',
                     random_state=42,
-                    n_estimators=500,
-                    reg_alpha=0.01,
-                    max_depth=trial.suggest_int('max_depth', 2, 5),                              # grid: {2,3,4}
-                    min_child_weight=trial.suggest_float('min_child_weight', 5, 200, log=True),   # grid: {10,40,120}
-                    colsample_bytree=trial.suggest_float('colsample_bytree', 0.3, 0.9),           # grid: {0.4,0.7}
-                    subsample=trial.suggest_float('subsample', 0.5, 0.95),                        # grid: {0.7}
-                    reg_lambda=trial.suggest_float('reg_lambda', 0.1, 300, log=True),              # grid: {1,10,100}
+
+                    n_estimators=trial.suggest_int(
+                        'n_estimators', 100, 1000, step=100
+                    ),
+                    eta=trial.suggest_float(
+                        'eta', 0.01, 0.3, log=True
+                    ),
+                    max_depth=trial.suggest_int(
+                        'max_depth', 2, 10
+                    ),
+                    min_child_weight=trial.suggest_float(
+                        'min_child_weight', 1, 200, log=True
+                    ),
+                    colsample_bytree=trial.suggest_float(
+                        'colsample_bytree', 0.3, 1.0
+                    ),
+                    subsample=trial.suggest_float(
+                        'subsample', 0.3, 1.0
+                    ),
+                    reg_alpha=trial.suggest_float(
+                        "reg_alpha", 1e-4, 10.0, log=True
+                    ),
+                    reg_lambda=trial.suggest_float(
+                        'reg_lambda', 0.01, 300, log=True
+                    ),
                 )
+
                 scores = evaluate(xgb.XGBClassifier, params)
                 trial.set_user_attr('scores', scores)
                 return scores['sharpe']
 
-            results['xgb'] = run_study(xgb_objective, n_trials=54, name='xgb')
+            # More training as it takes very little time
+            results['xgb'] = run_study(xgb_objective, n_trials=200, name='xgb')
+
 
         if 'rf' in models:
             print("\nTuning rf (optuna)...", flush=True)
@@ -378,22 +402,34 @@ class Ensemble():
             def rf_objective(trial):
                 params = dict(
                     random_state=42,
-                    min_samples_leaf=trial.suggest_int('min_samples_leaf', 8, 350, log=True),   # grid: {15,100,250}
+
+                    n_estimators=trial.suggest_int(
+                        'n_estimators', 100, 1000, step=100
+                    ),
+                    class_weight=trial.suggest_categorical(
+                        'class_weight',
+                        [None, 'balanced', 'balanced_subsample']
+                    ),
+                    max_depth=trial.suggest_int(
+                        'max_depth', 4, 12  # Depth from 2 to 4 due to resulting depth 2 - very bad
+                    ),
                     max_features=trial.suggest_categorical(
                         'max_features',
-                        [0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 'sqrt', 'log2']                     # grid: {0.15,0.4,'sqrt'}
+                        ['sqrt', 'log2', 0.2, 0.4, 0.6, 0.8]
                     ),
-                    max_samples=trial.suggest_float('max_samples', 0.3, 1.0),                     # grid: {0.5,1.0}
-                    class_weight=trial.suggest_categorical(
-                        'class_weight', ['balanced', 'balanced_subsample', None]                  # grid: {'balanced_subsample',None}
+                    min_samples_leaf=trial.suggest_int(
+                        'min_samples_leaf', 10, 200, step=10
+                    ),
+                    min_samples_split=trial.suggest_int(
+                        'min_samples_split', 20, 300, step=20
                     ),
                 )
+
                 scores = evaluate(RandomForestClassifier, params)
                 trial.set_user_attr('scores', scores)
                 return scores['sharpe']
 
-            results['rf'] = run_study(rf_objective, n_trials=36, name='rf')
-
+            results['rf'] = run_study(rf_objective, n_trials=50, name='rf')
         return results
 
     def tune_grid(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon=14,
