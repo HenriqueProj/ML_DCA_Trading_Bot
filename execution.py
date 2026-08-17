@@ -198,6 +198,189 @@ def _print_mag7_summary(trade_log):
         print(f"  Mag7 avg exit P&L : {sum(all_pnl)/len(all_pnl):+.1f}%")
     print("═" * 72)
 
+# ── Execution-layer report: DCA tranches & stop-losses ─────────────────────────
+def _pair_trades(trade_log):
+    """
+    Pair each buy with its matching sell/stop_loss, FIFO per stock.
+
+    Returns a list of dicts carrying everything needed for the execution
+    report: stock, entry/exit price, action ('sell' or 'stop_loss'), the
+    confidence and tranche count the position was ENTERED with, capital
+    invested, and the resulting P&L%.
+    """
+    from collections import defaultdict
+
+    buys_q = defaultdict(list)
+    pairs = []
+    for e in trade_log:
+        if e["action"] == "buy":
+            buys_q[e["stock"]].append(e)
+        elif e["action"] in ("sell", "stop_loss") and buys_q[e["stock"]]:
+            buy = buys_q[e["stock"]].pop(0)
+            entry = buy["entry"]
+            exit_p = e.get("exit", entry)
+            pnl = (exit_p / entry - 1) * 100 if entry else float("nan")
+            pairs.append({
+                "stock":     e["stock"],
+                "entry":     entry,
+                "exit":      exit_p,
+                "action":    e["action"],
+                "conf":      buy.get("conf", float("nan")),
+                "tranches":  buy.get("tranches", 1),
+                "invested":  buy.get("invested", float("nan")),
+                "pnl_pct":   pnl,
+                "buy_date":  buy.get("date"),
+                "exit_date": e.get("date"),
+            })
+    return pairs
+
+
+def print_execution_report(trade_log):
+    """
+    Execution-layer report: how DCA (tranche) sizing and stop-losses were
+    actually used over the run, and how each performed.
+
+    Covers:
+      - how many buys were split into DCA tranches vs bought in one shot,
+        the tranche-count distribution, and capital deployed each way
+      - completed-trade win rate / avg P&L split by DCA vs lump-sum entry
+      - stop-loss frequency (as a share of all exits), their P&L, and
+        which stocks got stopped out most
+      - how many stopped-out stocks were later re-bought (post-cooldown)
+
+    Returns a small summary dict for programmatic use.
+    """
+    from collections import defaultdict
+
+    buys  = [e for e in trade_log if e["action"] == "buy"]
+    sells = [e for e in trade_log if e["action"] == "sell"]
+    stops = [e for e in trade_log if e["action"] == "stop_loss"]
+    pairs = _pair_trades(trade_log)
+
+    dca_buys  = [b for b in buys if b.get("tranches", 1) > 1]
+    lump_buys = [b for b in buys if b.get("tranches", 1) <= 1]
+
+    print("\n" + "=" * 88)
+    print("  EXECUTION LAYER REPORT  (DCA tranches & stop-losses)")
+    print("=" * 88)
+
+    # ── Tranche / DCA usage ──────────────────────────────────────────────
+    print("\n  Tranche usage")
+    print("  " + "-" * 44)
+    if buys:
+        print(f"  Total buys                 : {len(buys)}")
+        print(f"  DCA buys (>1 tranche)      : {len(dca_buys):>5}  "
+              f"({100 * len(dca_buys) / len(buys):5.1f}%)")
+        print(f"  Lump-sum buys (1 tranche)  : {len(lump_buys):>5}  "
+              f"({100 * len(lump_buys) / len(buys):5.1f}%)")
+
+        tranche_counts = defaultdict(int)
+        for b in buys:
+            tranche_counts[b.get("tranches", 1)] += 1
+        print("\n  Tranche-count distribution")
+        for t in sorted(tranche_counts):
+            n = tranche_counts[t]
+            print(f"    {t:>2} tranche(s) : {n:>5}  ({100 * n / len(buys):5.1f}%)")
+
+        avg_tranches_all = sum(b.get("tranches", 1) for b in buys) / len(buys)
+        print(f"\n  Avg tranches / buy (all)   : {avg_tranches_all:.2f}")
+        if dca_buys:
+            avg_tranches_dca = sum(b["tranches"] for b in dca_buys) / len(dca_buys)
+            print(f"  Avg tranches / DCA buy     : {avg_tranches_dca:.2f}")
+
+        total_invested = sum(b.get("invested", 0) for b in buys)
+        dca_invested   = sum(b.get("invested", 0) for b in dca_buys)
+        lump_invested  = sum(b.get("invested", 0) for b in lump_buys)
+        if total_invested:
+            print(f"\n  Capital deployed via DCA   : ${dca_invested:>10,.2f}  "
+                  f"({100 * dca_invested / total_invested:5.1f}%)")
+            print(f"  Capital deployed lump-sum  : ${lump_invested:>10,.2f}  "
+                  f"({100 * lump_invested / total_invested:5.1f}%)")
+
+        dca_conf  = [b["conf"] for b in dca_buys  if b.get("conf") == b.get("conf")]
+        lump_conf = [b["conf"] for b in lump_buys if b.get("conf") == b.get("conf")]
+        if dca_conf:
+            print(f"\n  Avg confidence, DCA buys   : {sum(dca_conf) / len(dca_conf):.3f}")
+        if lump_conf:
+            print(f"  Avg confidence, lump buys  : {sum(lump_conf) / len(lump_conf):.3f}")
+    else:
+        print("  No buys recorded.")
+
+    # ── Completed-trade P&L, split by entry style ────────────────────────
+    dca_pairs  = [p for p in pairs if p["tranches"] > 1]
+    lump_pairs = [p for p in pairs if p["tranches"] <= 1]
+
+    print("\n  Completed-trade P&L by entry style")
+    print("  " + "-" * 44)
+    for label, grp in (("DCA entries", dca_pairs), ("Lump-sum entries", lump_pairs)):
+        if grp:
+            pnl  = [p["pnl_pct"] for p in grp]
+            wins = sum(1 for p in pnl if p > 0)
+            print(f"  {label:<18}: {len(grp):>4} trades   win rate {100 * wins / len(grp):5.1f}%   "
+                  f"avg P&L {sum(pnl) / len(pnl):+6.2f}%")
+        else:
+            print(f"  {label:<18}: no completed trades")
+
+    # ── Stop-loss usage ───────────────────────────────────────────────────
+    total_exits = len(sells) + len(stops)
+    print("\n  Stop-loss usage")
+    print("  " + "-" * 44)
+    print(f"  Total exits                : {total_exits}")
+    stop_share = f"{100 * len(stops) / total_exits:5.1f}% of exits" if total_exits else "n/a"
+    print(f"  Stop-losses triggered       : {len(stops):>5}  ({stop_share})")
+    print(f"  Regular sells               : {len(sells):>5}")
+
+    stop_pairs = [p for p in pairs if p["action"] == "stop_loss"]
+    sell_pairs = [p for p in pairs if p["action"] == "sell"]
+
+    if stop_pairs:
+        pnl = [p["pnl_pct"] for p in stop_pairs]
+        print(f"\n  Avg P&L on stop-losses      : {sum(pnl) / len(pnl):+6.2f}%")
+        print(f"  Best / worst stop-loss      : {max(pnl):+6.2f}% / {min(pnl):+6.2f}%")
+
+        by_stock = defaultdict(int)
+        for p in stop_pairs:
+            by_stock[p["stock"]] += 1
+        top_stopped = sorted(by_stock.items(), key=lambda x: x[1], reverse=True)[:10]
+        print("\n  Most-stopped-out stocks:")
+        for stock, n in top_stopped:
+            print(f"    {stock:<8} {n:>3} stop-loss(es)")
+    if sell_pairs:
+        pnl = [p["pnl_pct"] for p in sell_pairs]
+        print(f"\n  Avg P&L on regular sells    : {sum(pnl) / len(pnl):+6.2f}%")
+
+    # ── Re-entries after a stop-loss (i.e. survived the cooldown) ────────
+    reentries = 0
+    stopped_stocks = set(p["stock"] for p in stop_pairs)
+    if stopped_stocks:
+        for stock in stopped_stocks:
+            stock_events = sorted(
+                [e for e in trade_log if e["stock"] == stock],
+                key=lambda e: e["date"],
+            )
+            for i, e in enumerate(stock_events):
+                if e["action"] == "stop_loss":
+                    later_buy = any(
+                        e2["action"] == "buy" and e2["date"] > e["date"]
+                        for e2 in stock_events[i + 1:]
+                    )
+                    if later_buy:
+                        reentries += 1
+        print(f"\n  Stop-loss events later re-entered (post-cooldown): {reentries} "
+              f"of {len(stop_pairs)}")
+
+    print("=" * 88)
+
+    return {
+        "total_buys":        len(buys),
+        "dca_buys":          len(dca_buys),
+        "lump_buys":         len(lump_buys),
+        "total_sells":       len(sells),
+        "total_stop_losses": len(stops),
+        "stop_loss_reentries": reentries,
+    }
+
+
 def _print_stock_frequency_report(trade_log: list):
     """
     Prints which stocks were picked most, with win-rate and avg P&L.
@@ -444,6 +627,52 @@ def print_risk_report(dates, curves, rf_annual=0.0, benchmark_name="S&P basket")
         print(f"    Correlation           : {_num(rel['correlation'])}")
     print("=" * 88)
     return stats
+
+
+def print_yearly_returns(dates, curves):
+    """
+    Year-by-year (independent) returns for each curve in `curves`.
+
+    "Independent" means each calendar year is scored on its own: the return
+    for a given year is that year's own last value / that year's own first
+    value - 1, using whichever entries in `dates` fall in that year. Years
+    are NOT chained/compounded together — a bad year doesn't drag down or
+    inflate the number shown for the next year.
+
+    Parameters
+    ----------
+    dates  : list of datetime-like, one per curve entry
+    curves : dict {name: list of daily values}, same length/order as dates
+
+    Returns a dict {year: {name: return_fraction}}.
+    """
+    df = pd.DataFrame({"date": pd.to_datetime(pd.Series(list(dates)))})
+    for name, eq in curves.items():
+        df[name] = pd.Series(eq, dtype=float).values
+    df["year"] = df["date"].dt.year
+
+    print("\n" + "=" * 88)
+    print("  YEAR-BY-YEAR RETURNS  (each year scored independently, not compounded)")
+    print("=" * 88)
+    header = f"  {'YEAR':<8}" + "".join(f"{name:>20}" for name in curves)
+    print(header)
+    print("  " + "-" * (8 + 20 * len(curves)))
+
+    yearly_stats = {}
+    for year, grp in df.groupby("year"):
+        yearly_stats[year] = {}
+        row_cells = []
+        for name in curves:
+            series = grp[name].dropna()
+            if len(series) >= 2 and series.iloc[0]:
+                ret = float(series.iloc[-1] / series.iloc[0] - 1.0)
+            else:
+                ret = float("nan")
+            yearly_stats[year][name] = ret
+            row_cells.append(_pct(ret))
+        print(f"  {year:<8}" + "".join(f"{cell:>20}" for cell in row_cells))
+    print("=" * 88)
+    return yearly_stats
 
 
 def plot_drawdowns(dates, curves, save_path):
@@ -967,6 +1196,8 @@ class ExecutionLayer:
 
         _print_stock_frequency_report(trade_log)
 
+        execution_stats = print_execution_report(trade_log)
+
         # ── Risk metrics: strategy vs S&P basket ────────────────────────────────────
         curves = {
             "Portfolio":  portfolio,
@@ -976,6 +1207,10 @@ class ExecutionLayer:
         risk_stats = print_risk_report(unique_dates, curves,
                                        rf_annual=risk_free_rate,
                                        benchmark_name="S&P basket")
+
+        # ── Year-by-year (independent) returns ──────────────────────────────────
+        yearly_stats = print_yearly_returns(unique_dates, curves)
+
         #if graph_to_file:
         #    plot_drawdowns(unique_dates, curves, f'{plots_dir}/drawdowns.png')
 
