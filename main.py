@@ -88,17 +88,20 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
     print("Train:", dict(y_train.value_counts(normalize=True).sort_index().round(3)))
     print("Test: ", dict(y_test.value_counts(normalize=True).sort_index().round(3)))
 
-    print("\n── Individual models ──")
-    for name, estimator in zip(
-        [n for n, _ in model.ensemble.estimators],
-        model.ensemble.estimators_
-    ):
-        t_acc = accuracy_score(y_train, estimator.predict(X_train))
-        v_acc = accuracy_score(y_test,  estimator.predict(X_test))
-        print(f"\n=== {name.upper()} ===")
-        print(f"  Train: {t_acc:.4f}  |  Test: {v_acc:.4f}  |  Gap: {(t_acc-v_acc)*100:.1f}pp")
-        print(classification_report(y_test, estimator.predict(X_test),
-                                     target_names=['Down', 'Up']))
+    # Skip this breakdown when the "ensemble" only wraps a single base learner
+    # (e.g. models=['rf']) -- it would just duplicate the report above.
+    if len(model.ensemble.estimators) > 1:
+        print("\n── Individual models ──")
+        for name, estimator in zip(
+            [n for n, _ in model.ensemble.estimators],
+            model.ensemble.estimators_
+        ):
+            t_acc = accuracy_score(y_train, estimator.predict(X_train))
+            v_acc = accuracy_score(y_test,  estimator.predict(X_test))
+            print(f"\n=== {name.upper()} ===")
+            print(f"  Train: {t_acc:.4f}  |  Test: {v_acc:.4f}  |  Gap: {(t_acc-v_acc)*100:.1f}pp")
+            print(classification_report(y_test, estimator.predict(X_test),
+                                         target_names=['Down', 'Up']))
 
     # ── Scalar score dict (returned for aggregation) ──────────────────────────
     scores = _fold_score(y_test, pred_test, proba_test)
@@ -112,14 +115,21 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
 
 # ── walk-forward ───────────────────────────────────────────────────────────────
 
-def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None, top_frac=0.5, horizon=14, dca_params=None):
+def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None, top_frac=0.5, horizon=14, dca_params=None, enable_stop_loss=True, models=None):
+    """
+    models : optional list restricting which base learners are used, e.g.
+             ['rf'] or ['xgb'] to walk-forward a single model instead of the
+             full ('rf' + 'xgb') voting ensemble. Defaults to the full ensemble.
+    """
     X, y, X_with_metadata = DataLayer.load_data_csvs()
+
+    model_tag = "_".join(models) if models else "ensemble"
 
     all_scores: list[dict] = []
 
     for fold in range(2, 6):
         print(f"\n{'#'*60}")
-        print(f"  WALK-FORWARD  fold {fold}/5")
+        print(f"  WALK-FORWARD  fold {fold}/5  ({model_tag})")
         print(f"{'#'*60}")
 
         """
@@ -133,29 +143,31 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
             X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
         )
 
-        model_file = f'Data/Tests/fold_{fold}/ensemble_fold_{fold}.joblib'
+        model_file = f'Data/Tests/fold_{fold}/{model_tag}_fold_{fold}.joblib'
         model = Ensemble(
             X=current_split['train']['X'],
             y=current_split['train']['y'],
             file=model_file,
             best_params=best_params,
+            models=models,
         )
 
         ExecutionLayer.simulate_portfolio(
             current_split['test']['X_with_metadata'],
             file=model_file,
-            plots_dir=f'Data/Tests/fold_{fold}',
+            plots_dir=f'Data/Tests/fold_{fold}/{model_tag}',
             graph_to_file=graph_to_file,
             weighted_allocation=weighted_allocation,
-            dca_params=dca_params
+            dca_params=dca_params,
+            enable_stop_loss=enable_stop_loss
         )
 
-        fold_scores = full_diagnostic(model, current_split, fold_label=str(fold))
+        fold_scores = full_diagnostic(model, current_split, fold_label=f"{model_tag}_{fold}")
         fold_scores["fold"]  = fold
         fold_scores["split"] = "test"
         all_scores.append(fold_scores)
 
-    _print_score_table(all_scores, title="Walk-forward score summary (all folds)")
+    _print_score_table(all_scores, title=f"Walk-forward score summary (all folds) — {model_tag}")
 
     """
     df = pd.DataFrame(all_scores).set_index("fold")
@@ -183,7 +195,7 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
 # ── model comparison ────────────────────────────────────────────────────────────
 
 def compare_models(model_files: dict, graph_to_file=True, weighted_allocation=False,
-                    dca_params=None, plots_dir='Data/Compare'):
+                    dca_params=None, enable_stop_loss=True, plots_dir='Data/Compare'):
     """
     Head-to-head comparison of two (or more) saved models on the SAME held-out
     test split: runs the full portfolio simulation for each, overlays their
@@ -212,6 +224,7 @@ def compare_models(model_files: dict, graph_to_file=True, weighted_allocation=Fa
             graph_to_file=graph_to_file,
             weighted_allocation=weighted_allocation,
             dca_params=dca_params,
+            enable_stop_loss=enable_stop_loss
         )
 
         # Classification diagnostics on the same test split
@@ -291,7 +304,18 @@ def compare_models(model_files: dict, graph_to_file=True, weighted_allocation=Fa
     return results
 
 
-def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, best_params=None, min_members=100, horizon=14, dca_params=None, model_files=None):
+def run(
+    mode: str, 
+    top_frac=0.5, 
+    graph_to_file=True, 
+    weighted_allocation=False, 
+    best_params=None, 
+    min_members=100, 
+    horizon=14, 
+    dca_params=None, 
+    model_files=None,
+    enable_stop_loss=True,
+    models=None):
     """
     Choose what to run by passing a mode string:
 
@@ -318,6 +342,12 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
                     {'conf_low': 0.55, 'conf_high': 0.75,
                      'tranches_low': 1, 'tranches_mid': 1, 'tranches_high': 1}
                 sets a single tranche (no DCA: full allocation invested at once).
+
+    models: optional list restricting which base learners are trained/used
+            (applies to "train" and "walk_forward" modes), e.g. ['rf'] or
+            ['xgb'] to evaluate a single model in isolation instead of the
+            default ['rf', 'xgb'] voting ensemble. Useful for comparing
+            individual models against the ensemble on identical splits.
     """
     if mode == "train":
         splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac, min_members=min_members)
@@ -326,8 +356,9 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
             X=splits['train']['X'],
             y=splits['train']['y'],
             best_params=best_params,
+            models=models,
         )
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation, dca_params=dca_params)
+        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation, dca_params=dca_params, enable_stop_loss=enable_stop_loss)
         full_diagnostic(ensemble, splits)
 
     elif mode == "sweep_horizons":
@@ -538,12 +569,12 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
         full_diagnostic(Ensemble(), splits)
 
     elif mode == "walk_forward":
-        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation, best_params=best_params, top_frac=top_frac, dca_params=dca_params)
+        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation, best_params=best_params, top_frac=top_frac, dca_params=dca_params, enable_stop_loss=enable_stop_loss, models=models)
 
     elif mode == "grid_search":
         splits = DataLayer.load_splits_from_csv()
         best_dca_params, _ = ExecutionLayer.grid_search_dca_params(splits["validation"]["X_with_metadata"])
-        ExecutionLayer.simulate_portfolio(splits["validation"]["X_with_metadata"], dca_params=best_dca_params, graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
+        ExecutionLayer.simulate_portfolio(splits["validation"]["X_with_metadata"], dca_params=best_dca_params, enable_stop_loss=enable_stop_loss, graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
 
     elif mode == "tune":
         # 1. Tune hyperparameters via grid search
@@ -579,6 +610,7 @@ def run(mode: str, top_frac=0.5, graph_to_file=True, weighted_allocation=False, 
             graph_to_file=graph_to_file,
             weighted_allocation=weighted_allocation,
             dca_params=dca_params,
+            enable_stop_loss=enable_stop_loss
         )
 
     else:
@@ -595,8 +627,8 @@ if __name__ == "__main__":
     #run("sweep_horizons")
     #run("sweep_horizons_walk_forward")
     #run("sweep_member_thresholds")
-    #run("walk_forward")
+    run("walk_forward")
     #run("grid_search")
     #run("tune")
     #run("importances")
-    run("compare_models") 
+    #run("compare_models")

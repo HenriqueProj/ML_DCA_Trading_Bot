@@ -598,9 +598,18 @@ class ExecutionLayer:
         return floor2(baseline * weight)
 
 
-    def simulate_portfolio(df_, start_date=None, end_date=None, dca_params=None, 
-                           file='ensemble.joblib',  plots_dir='Data', graph_to_file=True, weighted_allocation=False,
-                           risk_free_rate=0.0):
+    def simulate_portfolio(
+            df_, 
+            start_date=None, 
+            end_date=None, 
+            dca_params=None,                
+            file='ensemble.joblib',  
+            plots_dir='Data', 
+            graph_to_file=True, 
+            weighted_allocation=False,
+            risk_free_rate=0.0,
+            enable_stop_loss=True
+        ):
 
         prices = pd.read_csv("Data/LoadedData/price_panel.csv", parse_dates=['date'])
         prices = prices.set_index(['Stock', 'date']).sort_index()
@@ -750,28 +759,29 @@ class ExecutionLayer:
                                 del dca_positions[stock]
 
                 # ── 2. Stop-loss checks ───────────────────────────────────────
-                for _, row in date_data.iterrows():
-                    stock = row['Stock']
-                    if stock in open_positions:
-                        position_info = open_positions[stock]
-                        enter_price   = position_info["Price"]
-                        open_price    = row.get('open', 0)
+                if enable_stop_loss:
+                    for _, row in date_data.iterrows():
+                        stock = row['Stock']
+                        if stock in open_positions:
+                            position_info = open_positions[stock]
+                            enter_price   = position_info["Price"]
+                            open_price    = row.get('open', 0)
 
-                        if open_price < enter_price * (1 - STOP_LOSS_VALUE):
-                            open_positions.pop(stock)
-                            n_shares   = position_info["Shares"]
-                            cashout    = floor2(n_shares * open_price)
-                            capital    = floor2(capital + cashout)
-                            current_positions -= 1
-                            stop_loss_cooldown[stock] = date
+                            if open_price < enter_price * (1 - STOP_LOSS_VALUE):
+                                open_positions.pop(stock)
+                                n_shares   = position_info["Shares"]
+                                cashout    = floor2(n_shares * open_price)
+                                capital    = floor2(capital + cashout)
+                                current_positions -= 1
+                                stop_loss_cooldown[stock] = date
 
-                            event = {
-                                "action": "stop_loss", "stock": stock, "date": date_str,
-                                "entry": position_info["Price"], "exit": open_price,
-                                "conf":  position_info.get("Conf", float("nan")),
-                            }
-                            trade_log.append(event)
-                            day_stop_losses.append(event)
+                                event = {
+                                    "action": "stop_loss", "stock": stock, "date": date_str,
+                                    "entry": position_info["Price"], "exit": open_price,
+                                    "conf":  position_info.get("Conf", float("nan")),
+                                }
+                                trade_log.append(event)
+                                day_stop_losses.append(event)
 
                 # ── 3. Buy loop ───────────────────────────────────────────────
 

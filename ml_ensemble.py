@@ -114,8 +114,17 @@ def calmar_scorer(estimator, X, y, metadata=None, horizon=14):
 
 
 class Ensemble():
-    def __init__(self, X=None, y=None, tune=False, file='ensemble.joblib', best_params=None):
+    def __init__(self, X=None, y=None, tune=False, file='ensemble.joblib', best_params=None, models=None):
+        """
+        models : optional list restricting which base learners are trained/used,
+                 e.g. ['rf'] or ['xgb'] for a single-model "ensemble", or
+                 ['rf', 'xgb'] (default) for the full voting ensemble. This lets
+                 the same class -- and all downstream code (full_diagnostic,
+                 ExecutionLayer.simulate_portfolio, walk-forward, etc.) -- be
+                 reused unchanged to evaluate individual models vs. the ensemble.
+        """
         self.best_params = best_params or {}   # <-- NEW: allows tuned params to override defaults
+        self.models = models or ['rf', 'xgb']  # <-- NEW: which base learners to include
         if tune:
             return
         if X is not None and y is not None:
@@ -125,6 +134,12 @@ class Ensemble():
 
 
     def create_train_model(self, X,y, file='ensemble.joblib'):
+        unknown = set(self.models) - {'rf', 'xgb'}
+        if unknown:
+            raise ValueError(f"Unknown model(s) in `models`: {unknown}. Valid options: 'rf', 'xgb'.")
+        if not self.models:
+            raise ValueError("`models` must contain at least one of 'rf', 'xgb'.")
+
         xgb_params = dict(
             objective='binary:logistic',
             eval_metric='logloss',
@@ -146,9 +161,9 @@ class Ensemble():
 
             n_estimators=800,
             class_weight='balanced_subsample',
-            max_depth=2,
-            max_features=0.6,
-            min_samples_leaf=140,
+            max_depth=4,
+            max_features='sqrt',
+            min_samples_leaf=40,
             min_samples_split=100,
         )
 
@@ -157,8 +172,12 @@ class Ensemble():
         xgb_model = xgb.XGBClassifier(**xgb_params)
         rf_model  = RandomForestClassifier(**rf_params)
 
+        candidates = {'rf': rf_model, 'xgb': xgb_model}
+        # Preserve the original ('rf', 'xgb') ordering, filtered to self.models
+        estimators = [(name, candidates[name]) for name in ('rf', 'xgb') if name in self.models]
+
         ensemble = VotingClassifier(
-            estimators=[('rf', rf_model), ('xgb', xgb_model)],
+            estimators=estimators,
             voting='soft',  
         )
         
@@ -429,7 +448,7 @@ class Ensemble():
                 trial.set_user_attr('scores', scores)
                 return scores['sharpe']
 
-            results['rf'] = run_study(rf_objective, n_trials=50, name='rf')
+            results['rf'] = run_study(rf_objective, n_trials=25, name='rf')
         return results
 
     def tune_grid(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon=14,
