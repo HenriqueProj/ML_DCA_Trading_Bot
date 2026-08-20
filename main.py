@@ -369,7 +369,7 @@ def run(
                 X=splits['train']['X'],
                 y=splits['train']['y'],
             )
-            ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
+            ExecutionLayer.simulate_portfolio(splits["validation"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
             full_diagnostic(ensemble, splits)
 
     elif mode == "sweep_horizons_walk_forward":
@@ -624,10 +624,10 @@ def run(
 if __name__ == "__main__":
     run("train")
     #run("predict")
-    #run("sweep_horizons")
+    run("sweep_horizons")
     #run("sweep_horizons_walk_forward")
     #run("sweep_member_thresholds")
-    run("walk_forward")
+    #run("walk_forward")
     #run("grid_search")
     #run("tune")
     #run("importances")

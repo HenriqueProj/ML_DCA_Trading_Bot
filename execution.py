@@ -380,11 +380,22 @@ def print_execution_report(trade_log):
         "stop_loss_reentries": reentries,
     }
 
-
-def _print_stock_frequency_report(trade_log: list):
+def _print_stock_frequency_report(trade_log: list, min_trades_for_pnl_rank=1, top_n=10):
     """
     Prints which stocks were picked most, with win-rate and avg P&L.
+    Then prints the best/worst performing stocks ranked by AVERAGE P&L
+    (not frequency), separately from the frequency table above.
+
     Pairs every buy with its matching sell/stop by stock name (FIFO).
+
+    Parameters
+    ----------
+    min_trades_for_pnl_rank : int
+        Minimum completed trades a stock needs to appear in the avg-P&L
+        ranking. Use >1 to filter out one-off flukes; default 1 includes
+        everything.
+    top_n : int
+        How many stocks to show in each of the best/worst lists.
     """
     from collections import defaultdict
 
@@ -417,6 +428,7 @@ def _print_stock_frequency_report(trade_log: list):
         if pnl > 0:
             s["wins"] += 1
 
+    # ── Frequency-ranked table (unchanged) ──────────────────────────────
     ranked = sorted(stats.items(), key=lambda x: x[1]["trades"], reverse=True)
 
     print("\n" + "═" * 72)
@@ -440,6 +452,92 @@ def _print_stock_frequency_report(trade_log: list):
     print(f"  Overall avg P&L      : {sum(all_pnl)/len(all_pnl):+.2f}%")
     print("═" * 72)
 
+    # ── Best / worst by AVERAGE P&L (not frequency) ─────────────────────
+    eligible = {
+        stock: s for stock, s in stats.items()
+        if s["trades"] >= min_trades_for_pnl_rank
+    }
+
+    if not eligible:
+        return stats
+
+    by_avg_pnl = sorted(
+        eligible.items(),
+        key=lambda x: sum(x[1]["pnl"]) / len(x[1]["pnl"]),
+        reverse=True,
+    )
+
+    def _pnl_row(stock, s):
+        avg_pnl = sum(s["pnl"]) / len(s["pnl"])
+        win_pct = 100 * s["wins"] / s["trades"]
+        m7_tag  = " ★" if stock in MAG7 else ""
+        print(f"  {stock:<8} {avg_pnl:>+8.1f}%  {s['trades']:>6} trades   "
+              f"win {win_pct:>5.0f}%   best {max(s['pnl']):>+6.1f}%   "
+              f"worst {min(s['pnl']):>+6.1f}%{m7_tag}")
+
+    filt_note = "" if min_trades_for_pnl_rank <= 1 else f"  (min {min_trades_for_pnl_rank} trades)"
+    print("\n" + "═" * 72)
+    print(f"  BEST / WORST STOCKS BY AVERAGE P&L{filt_note}")
+    print("═" * 72)
+
+    print(f"\n  TOP {min(top_n, len(by_avg_pnl))} — highest average P&L")
+    print(f"  {'STOCK':<8} {'AVG P&L':>9}  {'':>6}        {'':>4}        {'':>5}        {'':>5}")
+    for stock, s in by_avg_pnl[:top_n]:
+        _pnl_row(stock, s)
+
+    print(f"\n  BOTTOM {min(top_n, len(by_avg_pnl))} — lowest average P&L")
+    for stock, s in by_avg_pnl[-top_n:][::-1]:
+        _pnl_row(stock, s)
+
+    print("═" * 72)
+    
+    # ── Rank by cumulative trade P&L ─────────────────────────────────────
+    by_cumulative_pnl = sorted(
+        stats.items(),
+        key=lambda x: sum(x[1]["pnl"]),
+        reverse=True,
+    )
+
+    print("\n" + "═" * 72)
+    print("  STOCKS BY CUMULATIVE TRADE P&L")
+    print("═" * 72)
+
+    print(
+        f"  {'STOCK':<8} "
+        f"{'TRADES':>7} "
+        f"{'AVG P&L':>10} "
+        f"{'CUM P&L':>10} "
+        f"{'WIN%':>7}"
+    )
+
+    print(
+        f"  {'─'*8} "
+        f"{'─'*7} "
+        f"{'─'*10} "
+        f"{'─'*10} "
+        f"{'─'*7}"
+    )
+
+    for stock, s in by_cumulative_pnl[:top_n]:
+        avg_pnl = sum(s["pnl"]) / len(s["pnl"])
+        cumulative_pnl = sum(s["pnl"])
+        win_pct = 100 * s["wins"] / s["trades"]
+
+        m7_tag = " ★" if stock in MAG7 else ""
+
+        print(
+            f"  {stock:<8} "
+            f"{s['trades']:>7} "
+            f"{avg_pnl:>+9.1f}% "
+            f"{cumulative_pnl:>+9.1f}% "
+            f"{win_pct:>6.0f}%"
+            f"{m7_tag}"
+        )
+
+    print("═" * 72)
+
+    return stats
+    
 # ── Risk / performance metrics ────────────────────────────────────────────────
 TRADING_DAYS = 252
 
