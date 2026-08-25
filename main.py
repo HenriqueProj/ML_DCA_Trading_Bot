@@ -280,6 +280,86 @@ def compare_models(model_files: dict, graph_to_file=True, weighted_allocation=Fa
     return results
 
 
+# ── strategy comparison (train a strategy, save it, compare vs another) ────────
+
+def compare_strategies(
+        strategies: list,
+        top_frac=0.5,
+        min_members=100,
+        graph_to_file=True,
+        weighted_allocation=False,
+        dca_params=None,
+        enable_stop_loss=True,
+        best_params=None,
+        models=None,
+        results_root='Data/runs',
+        compare_out_dir='Data/comparisons',
+        compare_metric='sharpe'):
+    """
+    Run each strategy variant in `strategies` on the SAME train/test split,
+    save every run under `results_root/{run_name}/`, then overlay all of
+    their portfolio curves against S&P and print a metrics comparison table.
+
+    Each strategy's own equity-curve plot (portfolio_vs_sp500.png) respects
+    `graph_to_file` — it's an individual per-run plot. The final overlay
+    chart + comparison table (ExecutionLayer.compare_runs) always saves to
+    `compare_out_dir`; it doesn't have a graph_to_file toggle, same as the
+    walk-forward folds overlay.
+
+    strategies: list of dicts, e.g.
+        [
+          {"run_name": "baseline", "dca_params": {...}},
+          {"run_name": "no_dca",   "dca_params": {'conf_low': .55, 'conf_high': .75,
+                                                   'tranches_low': 1, 'tranches_mid': 1,
+                                                   'tranches_high': 1}},
+          {"run_name": "weighted", "weighted_allocation": True},
+        ]
+        Any key a strategy omits falls back to this function's matching
+        top-level argument. `run_name` is required for each strategy so the
+        run lands somewhere findable for later comparison.
+    """
+    splits = DataLayer.load_and_prepare_data(
+        create_splits=True, save_splits=True, top_frac=top_frac, min_members=min_members
+    )
+
+    run_names = []
+    for strat in strategies:
+        strat_run_name = strat.get("run_name")
+        if not strat_run_name:
+            raise ValueError(f"Each strategy dict needs a 'run_name'. Got: {strat}")
+
+        strat_models = strat.get("models", models)
+        strat_best_params = strat.get("best_params", best_params)
+
+        print(f"\n{'#'*70}")
+        print(f"  STRATEGY: {strat_run_name}")
+        print(f"{'#'*70}")
+
+        ensemble = Ensemble(
+            X=splits["train"]["X"],
+            y=splits["train"]["y"],
+            best_params=strat_best_params,
+            models=strat_models,
+        )
+
+        ExecutionLayer.simulate_portfolio(
+            splits["test"]["X_with_metadata"],
+            dca_params=strat.get("dca_params", dca_params),
+            weighted_allocation=strat.get("weighted_allocation", weighted_allocation),
+            enable_stop_loss=strat.get("enable_stop_loss", enable_stop_loss),
+            graph_to_file=graph_to_file,
+            run_name=strat_run_name,
+            results_root=results_root,
+        )
+        full_diagnostic(ensemble, splits, fold_label=strat_run_name)
+        run_names.append(strat_run_name)
+
+    return ExecutionLayer.compare_runs(
+        run_names=run_names, results_root=results_root,
+        out_dir=compare_out_dir, metric=compare_metric,
+    )
+
+
 def run(
     mode: str, 
     top_frac=0.5, 
@@ -291,7 +371,12 @@ def run(
     dca_params=None, 
     model_files=None,
     enable_stop_loss=True,
-    models=None):
+    models=None,
+    run_name=None,
+    results_root='Data/runs',
+    strategies=None,
+    compare_out_dir='Data/comparisons',
+    compare_metric='sharpe'):
     """
     Choose what to run by passing a mode string:
 
@@ -312,6 +397,16 @@ def run(
                                         side-by-side metrics table
                                         (pass model_files={label: path.joblib, ...}
                                         to override the default pair)
+        "compare_strategies"        - run 2+ *strategy configs* (different
+                                        dca_params / weighted_allocation /
+                                        enable_stop_loss / models, retrained
+                                        if needed) on the SAME train/test split,
+                                        each saved to its own run under
+                                        `results_root`, then overlay all of
+                                        them vs S&P and print a metrics table
+                                        sorted by `compare_metric`.
+                                        (pass strategies=[{...}, {...}, ...] —
+                                        see below)
 
     dca_params: optional dict overriding the DCA/tranche configuration used by
                 the execution layer, e.g.
@@ -324,6 +419,33 @@ def run(
             ['xgb'] to evaluate a single model in isolation instead of the
             default ['rf', 'xgb'] voting ensemble. Useful for comparing
             individual models against the ensemble on identical splits.
+
+    run_name / results_root: (applies to "train") lets you tag a training run
+            with a memorable name so its results land at
+            `{results_root}/{run_name}/` (equity_curves.csv + meta.json +
+            portfolio_vs_sp500.png) instead of an auto-generated one. Do this
+            once per strategy variant you want to keep around, then compare
+            any set of saved runs later with
+            `ExecutionLayer.compare_runs(run_names=[...], results_root=...)`
+            — or just use mode="compare_strategies" to do both steps in one call.
+
+    strategies: (applies to "compare_strategies") a list of dicts, each
+            describing one strategy variant to run and save, e.g.:
+                [
+                  {"run_name": "baseline",   "dca_params": {...}},
+                  {"run_name": "no_dca",     "dca_params": {'conf_low': .55,
+                                              'conf_high': .75, 'tranches_low': 1,
+                                              'tranches_mid': 1, 'tranches_high': 1}},
+                  {"run_name": "weighted",   "weighted_allocation": True},
+                ]
+            Any key omitted from a strategy dict falls back to the matching
+            top-level `run()` argument (dca_params, weighted_allocation,
+            enable_stop_loss, best_params, models). All strategies are
+            evaluated on the identical train/test split so the comparison is
+            apples-to-apples. The final overlay-vs-S&P chart and metrics
+            table (via ExecutionLayer.compare_runs) always save to
+            `compare_out_dir`, regardless of `graph_to_file` — only each
+            strategy's own individual portfolio_vs_sp500.png respects that flag.
     """
     if mode == "train":
         splits = DataLayer.load_and_prepare_data(create_splits=True, save_splits=True, top_frac=top_frac, min_members=min_members)
@@ -334,7 +456,15 @@ def run(
             best_params=best_params,
             models=models,
         )
-        ExecutionLayer.simulate_portfolio(splits["test"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation, dca_params=dca_params, enable_stop_loss=enable_stop_loss)
+        ExecutionLayer.simulate_portfolio(
+            splits["test"]["X_with_metadata"],
+            graph_to_file=graph_to_file,
+            weighted_allocation=weighted_allocation,
+            dca_params=dca_params,
+            enable_stop_loss=enable_stop_loss,
+            run_name=run_name,
+            results_root=results_root,
+        )
         full_diagnostic(ensemble, splits)
 
     elif mode == "sweep_horizons":
@@ -589,6 +719,28 @@ def run(
             enable_stop_loss=enable_stop_loss
         )
 
+    elif mode == "compare_strategies":
+        if not strategies:
+            raise ValueError(
+                "compare_strategies requires `strategies`: a list of dicts, e.g. "
+                "[{'run_name': 'baseline', 'dca_params': {...}}, "
+                "{'run_name': 'no_dca', 'dca_params': {...}}]. See run()'s docstring."
+            )
+        compare_strategies(
+            strategies,
+            top_frac=top_frac,
+            min_members=min_members,
+            graph_to_file=graph_to_file,
+            weighted_allocation=weighted_allocation,
+            dca_params=dca_params,
+            enable_stop_loss=enable_stop_loss,
+            best_params=best_params,
+            models=models,
+            results_root=results_root,
+            compare_out_dir=compare_out_dir,
+            compare_metric=compare_metric,
+        )
+
     else:
         raise ValueError(
             f"Unknown mode '{mode}'. "
@@ -608,3 +760,4 @@ if __name__ == "__main__":
     #run("tune")
     #run("importances")
     #run("compare_models")
+    #run("compare_strategies")

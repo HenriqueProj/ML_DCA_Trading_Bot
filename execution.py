@@ -75,10 +75,14 @@ def build_full_universe_benchmark(prices, unique_dates, base=1000):
     return curve.tolist()
     
 
-def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices, save_path):
+def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices, save_path, graph_to_file=True):
     """
     Bar chart of daily entries/exits with S&P normalised index on a twin axis.
- 
+
+    This is an "individual" (per-run) plot, so it respects `graph_to_file`
+    just like the main portfolio-vs-S&P plot in simulate_portfolio: saved to
+    `save_path` when True, shown interactively (plt.show()) when False.
+
     Parameters
     ----------
     unique_dates  : list of datetime-like  – one per trading day
@@ -86,6 +90,7 @@ def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices
     daily_exits   : list[int]              – number of positions closed each day
     sp_prices     : list[float]            – normalised S&P basket value (base=1000)
     save_path     : str
+    graph_to_file : bool                   – save to `save_path` if True, else plt.show()
     """
     x = np.arange(len(unique_dates))
     bar_w = 0.4
@@ -124,9 +129,12 @@ def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices
                loc='upper left', fontsize=9, framealpha=0.7)
  
     fig.tight_layout()
-    fig.savefig(save_path, dpi=150)
+    if graph_to_file:
+        fig.savefig(save_path, dpi=150)
+        print(f"Saved → {save_path}")
+    else:
+        plt.show()
     plt.close(fig)
-    print(f"Saved → {save_path}")
 
 
 
@@ -789,8 +797,13 @@ def print_yearly_returns(dates, curves):
     return yearly_stats
 
 
-def plot_drawdowns(dates, curves, save_path):
-    """Equity curves (top) and drawdown curves (bottom) for each series."""
+def plot_drawdowns(dates, curves, save_path, graph_to_file=True):
+    """
+    Equity curves (top) and drawdown curves (bottom) for each series.
+
+    Individual (per-run) plot: respects `graph_to_file` — saved to `save_path`
+    when True, shown interactively (plt.show()) when False.
+    """
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(14, 8), sharex=True,
                                    gridspec_kw={"height_ratios": [2, 1]})
     for name, eq in curves.items():
@@ -806,15 +819,22 @@ def plot_drawdowns(dates, curves, save_path):
     ax2.grid(linestyle="--", linewidth=0.4, alpha=0.5)
     fig.autofmt_xdate()
     fig.tight_layout()
-    fig.savefig(save_path, dpi=150)
+    if graph_to_file:
+        fig.savefig(save_path, dpi=150)
+        print(f"Saved → {save_path}")
+    else:
+        plt.show()
     plt.close(fig)
-    print(f"Saved → {save_path}")
 
 def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/comparisons', metric='sharpe'):
     """
     Load equity_curves.csv + meta.json for each run under `results_root`
     (or just the ones in `run_names`), overlay portfolio curves, and print
     a metrics comparison table sorted by `metric`.
+
+    This is a cross-run *comparison* plot (like plot_walk_forward_folds), not
+    an individual per-run plot, so it always saves to `out_dir` regardless of
+    any `graph_to_file` setting — there's no interactive-vs-file toggle here.
     """
     os.makedirs(out_dir, exist_ok=True)
 
@@ -885,6 +905,11 @@ def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_b
     Plots each fold's curves in its own subplot, side by side, sharing the
     y-axis scale (so relative performance is visually comparable) but each
     keeping its own independent x-axis (dates differ per fold).
+
+    This is the walk-forward *concatenated/overlay* plot, so — unlike each
+    fold's individual portfolio_vs_sp500.png (which respects `graph_to_file`
+    inside simulate_portfolio) — it always saves to `save_path` and has no
+    graph_to_file toggle of its own.
     """
     n = len(fold_dirs)
     fig, axes = plt.subplots(1, n, figsize=(5 * n, 4.5), sharey=True)
