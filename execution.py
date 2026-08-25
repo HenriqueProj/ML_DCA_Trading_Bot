@@ -9,6 +9,22 @@ import matplotlib.pyplot as plt
 from sklearn.inspection import permutation_importance
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
+import json
+from datetime import datetime
+
+def build_run_id(dca_params, weighted_allocation=False, enable_stop_loss=True, tag=None):
+    """Deterministic-ish name from the config, plus a timestamp so re-runs don't collide."""
+    parts = []
+    if tag:
+        parts.append(tag)
+    parts.append(f"cl{dca_params['conf_low']}_ch{dca_params['conf_high']}")
+    parts.append(f"tr{dca_params['tranches_low']}-{dca_params['tranches_mid']}-{dca_params['tranches_high']}")
+    if weighted_allocation:
+        parts.append("wavg")
+    if not enable_stop_loss:
+        parts.append("nosl")
+    parts.append(datetime.now().strftime("%Y%m%d_%H%M%S"))
+    return "_".join(parts)
 
 # ── Magnificent 7 ──────────────────────────────────────────────────────────────
 MAG7 = {"AAPL", "MSFT", "NVDA", "GOOGL", "GOOG", "AMZN", "META", "TSLA"}
@@ -794,6 +810,111 @@ def plot_drawdowns(dates, curves, save_path):
     plt.close(fig)
     print(f"Saved → {save_path}")
 
+def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/comparisons', metric='sharpe'):
+    """
+    Load equity_curves.csv + meta.json for each run under `results_root`
+    (or just the ones in `run_names`), overlay portfolio curves, and print
+    a metrics comparison table sorted by `metric`.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+
+    if run_names is None:
+        run_names = sorted(
+            d for d in os.listdir(results_root)
+            if os.path.isdir(os.path.join(results_root, d))
+        )
+
+    curves = {}
+    rows = []
+    for name in run_names:
+        run_dir = os.path.join(results_root, name)
+        eq_path = os.path.join(run_dir, "equity_curves.csv")
+        meta_path = os.path.join(run_dir, "meta.json")
+        if not (os.path.exists(eq_path) and os.path.exists(meta_path)):
+            print(f"Skipping {name}: missing equity_curves.csv or meta.json")
+            continue
+
+        df = pd.read_csv(eq_path, parse_dates=['date'])
+        meta = json.load(open(meta_path))
+
+        curves[name] = df.set_index('date')['portfolio']
+        port_stats = meta.get('risk_stats', {}).get('Portfolio', {})
+        rows.append({
+            "run": name,
+            "final_capital": meta.get("final_capital"),
+            "sharpe": port_stats.get("sharpe"),
+            "sortino": port_stats.get("sortino"),
+            "cagr": port_stats.get("cagr"),
+            "max_drawdown": port_stats.get("max_drawdown"),
+            "total_return": port_stats.get("total_return"),
+        })
+
+    if not curves:
+        print("No runs found to compare.")
+        return None
+
+    # ── Overlay plot ──────────────────────────────────────────────────
+    fig, ax = plt.subplots(figsize=(14, 7))
+    for name, series in curves.items():
+        ax.plot(series.index, series.values, label=name, linewidth=1.2)
+    ax.set_ylabel("Portfolio value")
+    ax.legend(fontsize=8)
+    ax.grid(linestyle="--", linewidth=0.4, alpha=0.5)
+    fig.autofmt_xdate()
+    fig.tight_layout()
+    out_path = os.path.join(out_dir, "portfolio_overlay.png")
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    print(f"Saved → {out_path}")
+
+    # ── Metrics table ─────────────────────────────────────────────────
+    comparison_df = pd.DataFrame(rows).sort_values(metric, ascending=False)
+    comparison_df.to_csv(os.path.join(out_dir, "comparison_metrics.csv"), index=False)
+    print(comparison_df.to_string(index=False))
+
+    return comparison_df
+
+def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_basket", "mag7_basket"),
+                             labels=("Portfolio", "S&P basket", "Mag7 basket")):
+    """
+    fold_dirs : list of (fold_label, dir_path) tuples, e.g.
+                [("fold 2", "Data/Tests/fold_2/ensemble"), ("fold 3", ...), ...]
+                Each dir_path must contain an equity_curves.csv (as written by
+                simulate_portfolio).
+
+    Plots each fold's curves in its own subplot, side by side, sharing the
+    y-axis scale (so relative performance is visually comparable) but each
+    keeping its own independent x-axis (dates differ per fold).
+    """
+    n = len(fold_dirs)
+    fig, axes = plt.subplots(1, n, figsize=(5 * n, 4.5), sharey=True)
+    if n == 1:
+        axes = [axes]
+
+    for ax, (fold_label, dir_path) in zip(axes, fold_dirs):
+        csv_path = os.path.join(dir_path, "equity_curves.csv")
+        if not os.path.exists(csv_path):
+            ax.set_title(f"{fold_label}\n(missing data)")
+            ax.axis("off")
+            continue
+
+        df = pd.read_csv(csv_path, parse_dates=["date"])
+        for col, label in zip(curve_cols, labels):
+            if col in df.columns:
+                ax.plot(df["date"], df[col], linewidth=1.2, label=label)
+
+        ax.set_title(fold_label, fontsize=10)
+        ax.tick_params(axis="x", labelrotation=45, labelsize=7)
+        ax.grid(linestyle="--", linewidth=0.4, alpha=0.5)
+
+    axes[0].set_ylabel("Value (base 1,000)")
+    handles, labels_ = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels_, loc="upper center", ncol=len(labels), fontsize=9, bbox_to_anchor=(0.5, 1.05))
+    fig.suptitle("Walk-forward: equity curves per fold (independent)", y=1.1, fontsize=12)
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved → {save_path}")
 
 class ExecutionLayer:
     def print_feature_importances(model, X_val, y_val, n_repeats=10):
@@ -849,7 +970,7 @@ class ExecutionLayer:
         val_data = X_with_metadata[X_with_metadata['date'] <= mid_date]
 
         best_params = None
-        best_capital = -np.inf
+        best_sharpe = -np.inf
         results = []
 
         combos = list(itertools.product(
@@ -861,7 +982,7 @@ class ExecutionLayer:
 
         #for thresholds, tranches, allocation in combos:
         for thresholds, tranches in combos:
-            final_capital, _stats = ExecutionLayer.simulate_portfolio(
+            final_capital, risk_stats = ExecutionLayer.simulate_portfolio(
                 val_data,
                 dca_params={
                     'conf_low': thresholds[0],
@@ -872,20 +993,29 @@ class ExecutionLayer:
                 }
             )
 
+            # risk_stats is keyed by curve name; "Portfolio" is the strategy curve
+            sharpe = (
+                risk_stats.get("Portfolio", {}).get("sharpe", float("-inf"))
+                if risk_stats else float("-inf")
+            )
+            if sharpe != sharpe:  # NaN guard (e.g. degenerate/too-short run)
+                sharpe = float("-inf")
+
             results.append({
                 'thresholds': thresholds,
                 'tranches': tranches,
                 #'allocation': allocation,
+                'sharpe': sharpe,
                 'final_capital': final_capital,
             })
 
-            if final_capital > best_capital:
-                best_capital = final_capital
+            if sharpe > best_sharpe:
+                best_sharpe = sharpe
                 best_params = results[-1]
 
-        results_df = pd.DataFrame(results).sort_values('final_capital', ascending=False)
+        results_df = pd.DataFrame(results).sort_values('sharpe', ascending=False)
         print(f"\nBest params: {best_params}")
-        print(f"Best final capital: {best_capital:.2f}")
+        print(f"Best Sharpe: {best_sharpe:.3f}")
         print(results_df.head(10))
 
         best_dca_params = {
@@ -926,13 +1056,14 @@ class ExecutionLayer:
 
 
     def simulate_portfolio(
-            df_, 
-            start_date=None, 
-            end_date=None, 
-            dca_params=None,                
-            file='ensemble.joblib',  
-            plots_dir='Data', 
-            graph_to_file=True, 
+            df_,
+            start_date=None,
+            end_date=None,
+            dca_params=None,
+            file='ensemble.joblib',
+            results_root='Data/runs',      # ← new: base folder for all runs
+            run_name=None,                 # ← new: if None, auto-generated
+            graph_to_file=True,
             weighted_allocation=False,
             risk_free_rate=0.0,
             enable_stop_loss=True
@@ -946,6 +1077,12 @@ class ExecutionLayer:
                 'conf_low': 0.55, 'conf_high': 0.75,
                 'tranches_low': 4, 'tranches_mid': 3, 'tranches_high': 2,
             }
+
+        if run_name is None:
+            run_name = build_run_id(dca_params, weighted_allocation, enable_stop_loss)
+
+        plots_dir = os.path.join(results_root, run_name)
+        os.makedirs(plots_dir, exist_ok=True)
 
         # Disabled for now
         STOP_LOSS_VALUE = 0.2
@@ -1334,4 +1471,19 @@ class ExecutionLayer:
         #plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices,
         #                         save_path=f'{plots_dir}/entries_exits_vs_sp.png')
         
+        with open(os.path.join(plots_dir, "meta.json"), "w") as f:
+            json.dump({
+                "run_name": run_name,
+                "dca_params": dca_params,
+                "weighted_allocation": weighted_allocation,
+                "enable_stop_loss": enable_stop_loss,
+                "risk_free_rate": risk_free_rate,
+                "start_date": str(start_date),
+                "end_date": str(end_date),
+                "final_capital": capital,
+                "risk_stats": {k: {kk: (None if vv != vv else vv) for kk, vv in v.items()
+                                if not isinstance(vv, pd.Timestamp)}
+                            for k, v in risk_stats.items()},
+            }, f, indent=2, default=str)
+
         return capital, risk_stats

@@ -116,29 +116,18 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
 # ── walk-forward ───────────────────────────────────────────────────────────────
 
 def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None, top_frac=0.5, horizon=14, dca_params=None, enable_stop_loss=True, models=None):
-    """
-    models : optional list restricting which base learners are used, e.g.
-             ['rf'] or ['xgb'] to walk-forward a single model instead of the
-             full ('rf' + 'xgb') voting ensemble. Defaults to the full ensemble.
-    """
     X, y, X_with_metadata = DataLayer.load_data_csvs()
 
     model_tag = "_".join(models) if models else "ensemble"
 
     all_scores: list[dict] = []
+    fold_dirs: list[tuple] = []          # ← new: collect (label, dir) per fold
 
     for fold in range(2, 6):
         print(f"\n{'#'*60}")
         print(f"  WALK-FORWARD  fold {fold}/5  ({model_tag})")
         print(f"{'#'*60}")
 
-        """
-        # Fixed window walk-forward
-        current_split = DataLayer.split_data_kfold_adjacent(
-            X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
-        )
-        """
-        # Expanding window walk-forward
         current_split = DataLayer.split_data_kfold(
             X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
         )
@@ -152,15 +141,18 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
             models=models,
         )
 
+        fold_plots_dir = f'Data/Tests/fold_{fold}/{model_tag}'   # ← reuse below
+
         ExecutionLayer.simulate_portfolio(
             current_split['test']['X_with_metadata'],
             file=model_file,
-            plots_dir=f'Data/Tests/fold_{fold}/{model_tag}',
+            plots_dir=fold_plots_dir,
             graph_to_file=graph_to_file,
             weighted_allocation=weighted_allocation,
             dca_params=dca_params,
             enable_stop_loss=enable_stop_loss
         )
+        fold_dirs.append((f"Fold {fold}", fold_plots_dir))       # ← track it
 
         fold_scores = full_diagnostic(model, current_split, fold_label=f"{model_tag}_{fold}")
         fold_scores["fold"]  = fold
@@ -169,27 +161,11 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
 
     _print_score_table(all_scores, title=f"Walk-forward score summary (all folds) — {model_tag}")
 
-    """
-    df = pd.DataFrame(all_scores).set_index("fold")
-    metrics_to_plot = ["accuracy", "f1_macro", "roc_auc", "mcc"]
-    available = [m for m in metrics_to_plot if m in df.columns]
-
-    fig, ax = plt.subplots(figsize=(10, 4))
-    x = np.arange(len(df))
-    width = 0.2
-    for i, metric in enumerate(available):
-        ax.bar(x + i * width, df[metric], width, label=metric)
-    ax.axhline(0.5, color="gray", linestyle="--", linewidth=1, label="random baseline")
-    ax.set_xticks(x + width * (len(available) - 1) / 2)
-    ax.set_xticklabels([f"Fold {f}" for f in df.index])
-    ax.set_ylabel("Score")
-    ax.set_title("Walk-forward diagnostic: key metrics per fold")
-    ax.legend()
-    plt.tight_layout()
-    plt.savefig("Data/walk_forward_scores.png", dpi=150)
-    plt.close(fig)
-    print("\nSaved: Data/walk_forward_scores.png")
-    """
+    # ── Side-by-side per-fold equity curves ──────────────────────────────
+    ExecutionLayer.plot_walk_forward_folds(
+        fold_dirs,
+        save_path=f"Data/Tests/walk_forward_folds_{model_tag}.png",
+    )
 
 
 # ── model comparison ────────────────────────────────────────────────────────────
@@ -624,11 +600,11 @@ def run(
 if __name__ == "__main__":
     run("train")
     #run("predict")
-    run("sweep_horizons")
+    #run("sweep_horizons")
     #run("sweep_horizons_walk_forward")
     #run("sweep_member_thresholds")
     #run("walk_forward")
-    #run("grid_search")
+    run("grid_search")
     #run("tune")
     #run("importances")
     #run("compare_models")
