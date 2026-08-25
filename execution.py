@@ -897,10 +897,30 @@ def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/compari
 def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_basket", "mag7_basket"),
                              labels=("Portfolio", "S&P basket", "Mag7 basket")):
     """
-    fold_dirs : list of (fold_label, dir_path) tuples, e.g.
-                [("fold 2", "Data/Tests/fold_2/ensemble"), ("fold 3", ...), ...]
-                Each dir_path must contain an equity_curves.csv (as written by
-                simulate_portfolio).
+    fold_dirs : list of (fold_label, dir_entry) tuples. `dir_entry` can be
+                EITHER a single directory path (single-strategy mode, the
+                original behaviour) OR a dict of {strategy_label: dir_path}
+                (comparison mode, new). Every dir_path must contain an
+                equity_curves.csv (as written by simulate_portfolio).
+
+        Single-strategy mode — one run's curves per fold:
+            [("Fold 2", "Data/Tests/fold_2/ensemble"),
+             ("Fold 3", "Data/Tests/fold_3/ensemble"), ...]
+            Each fold's subplot draws `curve_cols` (e.g. portfolio, sp_basket,
+            mag7_basket) as separate lines.
+
+        Comparison mode — several strategies' curves per fold, overlaid:
+            [("Fold 2", {"baseline": "Data/Tests/fold_2/baseline",
+                          "no_dca":   "Data/Tests/fold_2/no_dca"}),
+             ("Fold 3", {"baseline": "Data/Tests/fold_3/baseline",
+                          "no_dca":   "Data/Tests/fold_3/no_dca"}), ...]
+            Each fold's subplot overlays every strategy's `curve_cols[0]`
+            (i.e. "portfolio") line, colour-coded and labelled by strategy
+            name, consistent across folds. The remaining `curve_cols` (the
+            benchmarks, e.g. S&P/Mag7 baskets) are drawn once per fold as
+            shared dashed reference lines — they're the same underlying
+            market data regardless of which strategy produced them, so only
+            one strategy's copy (the first with usable data) is used.
 
     Plots each fold's curves in its own subplot, side by side, sharing the
     y-axis scale (so relative performance is visually comparable) but each
@@ -916,26 +936,78 @@ def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_b
     if n == 1:
         axes = [axes]
 
-    for ax, (fold_label, dir_path) in zip(axes, fold_dirs):
-        csv_path = os.path.join(dir_path, "equity_curves.csv")
-        if not os.path.exists(csv_path):
-            ax.set_title(f"{fold_label}\n(missing data)")
-            ax.axis("off")
-            continue
+    is_comparison = any(isinstance(dir_entry, dict) for _, dir_entry in fold_dirs)
 
-        df = pd.read_csv(csv_path, parse_dates=["date"])
-        for col, label in zip(curve_cols, labels):
-            if col in df.columns:
-                ax.plot(df["date"], df[col], linewidth=1.2, label=label)
+    strategy_color = {}
+    color_cycle = plt.cm.tab10.colors
+
+    def _color_for(strategy_label):
+        if strategy_label not in strategy_color:
+            strategy_color[strategy_label] = color_cycle[len(strategy_color) % len(color_cycle)]
+        return strategy_color[strategy_label]
+
+    benchmark_cols, benchmark_labels = curve_cols[1:], labels[1:]
+    benchmark_styles = ["--", ":", "-."]
+
+    for ax, (fold_label, dir_entry) in zip(axes, fold_dirs):
+        if is_comparison:
+            if not dir_entry:
+                ax.set_title(f"{fold_label}\n(missing data)")
+                ax.axis("off")
+                continue
+
+            benchmark_drawn = False
+            for strategy_label, dir_path in dir_entry.items():
+                csv_path = os.path.join(dir_path, "equity_curves.csv")
+                if not os.path.exists(csv_path):
+                    print(f"  [{fold_label}] Skipping '{strategy_label}': missing equity_curves.csv")
+                    continue
+
+                df = pd.read_csv(csv_path, parse_dates=["date"])
+                if curve_cols[0] in df.columns:
+                    ax.plot(df["date"], df[curve_cols[0]], linewidth=1.4,
+                            label=strategy_label, color=_color_for(strategy_label))
+
+                # Benchmarks (S&P/Mag7 baskets) don't depend on the strategy —
+                # same market data for that fold — so draw them once, from
+                # whichever strategy's file we hit first.
+                if not benchmark_drawn:
+                    for col, label, style in zip(benchmark_cols, benchmark_labels, benchmark_styles):
+                        if col in df.columns:
+                            ax.plot(df["date"], df[col], linewidth=1.1, linestyle=style,
+                                     color="black", label=label)
+                    benchmark_drawn = True
+        else:
+            csv_path = os.path.join(dir_entry, "equity_curves.csv")
+            if not os.path.exists(csv_path):
+                ax.set_title(f"{fold_label}\n(missing data)")
+                ax.axis("off")
+                continue
+
+            df = pd.read_csv(csv_path, parse_dates=["date"])
+            for col, label in zip(curve_cols, labels):
+                if col in df.columns:
+                    ax.plot(df["date"], df[col], linewidth=1.2, label=label)
 
         ax.set_title(fold_label, fontsize=10)
         ax.tick_params(axis="x", labelrotation=45, labelsize=7)
         ax.grid(linestyle="--", linewidth=0.4, alpha=0.5)
 
     axes[0].set_ylabel("Value (base 1,000)")
-    handles, labels_ = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels_, loc="upper center", ncol=len(labels), fontsize=9, bbox_to_anchor=(0.5, 1.05))
-    fig.suptitle("Walk-forward: equity curves per fold (independent)", y=1.1, fontsize=12)
+
+    # Collect legend entries across all axes and de-duplicate by label, since
+    # in comparison mode different folds can skip different strategies.
+    seen, handles, labels_ = set(), [], []
+    for ax in axes:
+        for handle, label in zip(*ax.get_legend_handles_labels()):
+            if label not in seen:
+                seen.add(label)
+                handles.append(handle)
+                labels_.append(label)
+
+    fig.legend(handles, labels_, loc="upper center", ncol=max(len(labels_), 1), fontsize=9, bbox_to_anchor=(0.5, 1.05))
+    title = "Walk-forward: strategy comparison per fold" if is_comparison else "Walk-forward: equity curves per fold (independent)"
+    fig.suptitle(title, y=1.1, fontsize=12)
     fig.tight_layout()
     fig.savefig(save_path, dpi=150, bbox_inches="tight")
     plt.close(fig)
