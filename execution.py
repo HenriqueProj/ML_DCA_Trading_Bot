@@ -1584,3 +1584,13 @@ class ExecutionLayer:
             }, f, indent=2, default=str)
 
         return capital, risk_stats
+
+
+# `compare_runs` and `plot_walk_forward_folds` are defined above as plain
+# module-level functions (they don't need any ExecutionLayer instance state),
+# but the rest of the codebase calls them as ExecutionLayer.compare_runs(...)
+# and ExecutionLayer.plot_walk_forward_folds(...) for a single, consistent
+# namespace alongside simulate_portfolio and friends. Attach them as static
+# methods so those calls actually resolve.
+ExecutionLayer.compare_runs = staticmethod(compare_runs)
+ExecutionLayer.plot_walk_forward_folds = staticmethod(plot_walk_forward_folds)

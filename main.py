@@ -115,24 +115,30 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
 
 # ── walk-forward ───────────────────────────────────────────────────────────────
 
-def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None, top_frac=0.5, horizon=14, dca_params=None, enable_stop_loss=True, models=None):
+def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None, top_frac=0.5, horizon=14, dca_params=None, enable_stop_loss=True, models=None, run_name=None):
     X, y, X_with_metadata = DataLayer.load_data_csvs()
 
     model_tag = "_".join(models) if models else "ensemble"
+    # `run_name`, when given, overrides the auto model_tag for every path this
+    # run touches (model file, fold dirs, summary plot). This is what lets two
+    # walk-forward runs that share the same `models` (e.g. two `top_frac`
+    # variants, both using the default ensemble) land in different places
+    # instead of overwriting each other's Data/Tests/fold_*/ output.
+    run_tag = run_name or model_tag
 
     all_scores: list[dict] = []
     fold_dirs: list[tuple] = []          # ← new: collect (label, dir) per fold
 
     for fold in range(2, 6):
         print(f"\n{'#'*60}")
-        print(f"  WALK-FORWARD  fold {fold}/5  ({model_tag})")
+        print(f"  WALK-FORWARD  fold {fold}/5  ({run_tag})")
         print(f"{'#'*60}")
 
         current_split = DataLayer.split_data_kfold(
             X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
         )
 
-        model_file = f'Data/Tests/fold_{fold}/{model_tag}_fold_{fold}.joblib'
+        model_file = f'Data/Tests/fold_{fold}/{run_tag}_fold_{fold}.joblib'
         model = Ensemble(
             X=current_split['train']['X'],
             y=current_split['train']['y'],
@@ -141,13 +147,13 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
             models=models,
         )
 
-        fold_plots_dir = f'Data/Tests/fold_{fold}/{model_tag}'   # ← reuse below
+        fold_plots_dir = f'Data/Tests/fold_{fold}/{run_tag}'   # ← reuse below
 
         ExecutionLayer.simulate_portfolio(
             current_split['test']['X_with_metadata'],
             file=model_file,
             results_root=f'Data/Tests/fold_{fold}',
-            run_name=model_tag,
+            run_name=run_tag,
             graph_to_file=graph_to_file,
             weighted_allocation=weighted_allocation,
             dca_params=dca_params,
@@ -155,18 +161,61 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
         )
         fold_dirs.append((f"Fold {fold}", fold_plots_dir))       # ← track it
 
-        fold_scores = full_diagnostic(model, current_split, fold_label=f"{model_tag}_{fold}")
+        fold_scores = full_diagnostic(model, current_split, fold_label=f"{run_tag}_{fold}")
         fold_scores["fold"]  = fold
         fold_scores["split"] = "test"
         all_scores.append(fold_scores)
 
-    _print_score_table(all_scores, title=f"Walk-forward score summary (all folds) — {model_tag}")
+    _print_score_table(all_scores, title=f"Walk-forward score summary (all folds) — {run_tag}")
 
     # ── Side-by-side per-fold equity curves ──────────────────────────────
     ExecutionLayer.plot_walk_forward_folds(
         fold_dirs,
-        save_path=f"Data/Tests/walk_forward_folds_{model_tag}.png",
+        save_path=f"Data/Tests/walk_forward_folds_{run_tag}.png",
     )
+
+    return {"run_tag": run_tag, "fold_dirs": fold_dirs, "scores": all_scores}
+
+
+def compare_walk_forward_runs(run_tags, save_path, labels=None, folds=range(2, 6)):
+    """
+    Build a walk-forward comparison chart across runs that were EACH ALREADY
+    produced separately, e.g. via several
+        run("walk_forward", ..., run_name=tag)
+    calls. This does NOT re-run any simulation and does NOT touch each run's
+    individual per-fold directories (Data/Tests/fold_{fold}/{tag}/) — it only
+    reads the equity_curves.csv each one already wrote, so it's safe to call
+    any number of times without disturbing the individual fold graphs.
+
+    run_tags : the `run_name` (or auto model_tag, if none was given) used for
+               each walk-forward run to compare, e.g.
+               ["case1_25pct", "case1_50pct", "case1_100pct"].
+    labels   : optional display labels for the chart legend, same length/order
+               as `run_tags` (defaults to the tags themselves).
+    save_path: where to save the comparison chart, e.g.
+               "CaseStudies/case1/walk_forward_comparison.png". Give each case
+               study its own folder/filename here to avoid one comparison
+               overwriting another's.
+    folds    : which fold numbers to include (defaults to 2..5, matching
+               `simulate_portfolio_walk_forward`).
+
+    This is the "no retraining needed" counterpart to
+    `compare_strategies_walk_forward` (which retrains fresh models for each
+    strategy) — use this one whenever the walk-forward runs already exist.
+    """
+    labels = list(labels) if labels else list(run_tags)
+    if len(labels) != len(run_tags):
+        raise ValueError("`labels` must be the same length as `run_tags`.")
+
+    fold_dirs = []
+    for fold in folds:
+        per_run = {
+            label: f'Data/Tests/fold_{fold}/{tag}'
+            for tag, label in zip(run_tags, labels)
+        }
+        fold_dirs.append((f"Fold {fold}", per_run))
+
+    ExecutionLayer.plot_walk_forward_folds(fold_dirs, save_path=save_path)
 
 
 # ── model comparison ────────────────────────────────────────────────────────────
@@ -547,14 +596,24 @@ def run(
             default ['rf', 'xgb'] voting ensemble. Useful for comparing
             individual models against the ensemble on identical splits.
 
-    run_name / results_root: (applies to "train") lets you tag a training run
-            with a memorable name so its results land at
-            `{results_root}/{run_name}/` (equity_curves.csv + meta.json +
-            portfolio_vs_sp500.png) instead of an auto-generated one. Do this
-            once per strategy variant you want to keep around, then compare
-            any set of saved runs later with
+    run_name / results_root: (applies to "train", and to "walk_forward" as
+            `run_name`) lets you tag a run with a memorable name so its
+            results land somewhere findable instead of an auto-generated
+            path:
+              - "train": saved at `{results_root}/{run_name}/`
+                (equity_curves.csv + meta.json + portfolio_vs_sp500.png).
+              - "walk_forward": `run_name` replaces the auto model_tag in
+                every path the run touches (`Data/Tests/fold_*/{run_name}/`,
+                `Data/Tests/walk_forward_folds_{run_name}.png`). Give each
+                variant you plan to compare later a distinct `run_name` —
+                otherwise variants that share the same `models` (e.g. two
+                `top_frac` values, both the default ensemble) will silently
+                overwrite each other's walk-forward output.
+            Compare any set of saved runs later with
             `ExecutionLayer.compare_runs(run_names=[...], results_root=...)`
-            — or just use mode="compare_strategies" to do both steps in one call.
+            for train runs, or `compare_walk_forward_runs(run_tags=[...])`
+            for walk-forward runs — or just use mode="compare_strategies" /
+            "compare_strategies_walk_forward" to train and compare in one call.
 
     strategies: (applies to "compare_strategies") a list of dicts, each
             describing one strategy variant to run and save, e.g.:
@@ -805,7 +864,7 @@ def run(
         full_diagnostic(Ensemble(), splits)
 
     elif mode == "walk_forward":
-        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation, best_params=best_params, top_frac=top_frac, dca_params=dca_params, enable_stop_loss=enable_stop_loss, models=models)
+        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation, best_params=best_params, top_frac=top_frac, dca_params=dca_params, enable_stop_loss=enable_stop_loss, models=models, run_name=run_name)
 
     elif mode == "grid_search":
         splits = DataLayer.load_splits_from_csv()
