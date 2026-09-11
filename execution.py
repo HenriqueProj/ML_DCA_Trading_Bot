@@ -560,6 +560,45 @@ def _print_stock_frequency_report(trade_log: list, min_trades_for_pnl_rank=1, to
 
     print("═" * 72)
 
+    # ── Worst performers by cumulative trade P&L ─────────────────────────
+    print("\n" + "═" * 72)
+    print("  STOCKS BY CUMULATIVE TRADE P&L (WORST)")
+    print("═" * 72)
+
+    print(
+        f"  {'STOCK':<8} "
+        f"{'TRADES':>7} "
+        f"{'AVG P&L':>10} "
+        f"{'CUM P&L':>10} "
+        f"{'WIN%':>7}"
+    )
+
+    print(
+        f"  {'─'*8} "
+        f"{'─'*7} "
+        f"{'─'*10} "
+        f"{'─'*10} "
+        f"{'─'*7}"
+    )
+
+    for stock, s in by_cumulative_pnl[-top_n:][::-1]:
+        avg_pnl = sum(s["pnl"]) / len(s["pnl"])
+        cumulative_pnl = sum(s["pnl"])
+        win_pct = 100 * s["wins"] / s["trades"]
+
+        m7_tag = " ★" if stock in MAG7 else ""
+
+        print(
+            f"  {stock:<8} "
+            f"{s['trades']:>7} "
+            f"{avg_pnl:>+9.1f}% "
+            f"{cumulative_pnl:>+9.1f}% "
+            f"{win_pct:>6.0f}%"
+            f"{m7_tag}"
+        )
+
+    print("═" * 72)
+    
     return stats
     
 # ── Risk / performance metrics ────────────────────────────────────────────────
@@ -894,8 +933,8 @@ def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/compari
 
     return comparison_df
 
-def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_basket", "mag7_basket"),
-                             labels=("Portfolio", "S&P basket", "Mag7 basket")):
+def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_basket"),
+                             labels=("Portfolio", "S&P basket")):
     """
     fold_dirs : list of (fold_label, dir_entry) tuples. `dir_entry` can be
                 EITHER a single directory path (single-strategy mode, the
@@ -932,9 +971,22 @@ def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_b
     graph_to_file toggle of its own.
     """
     n = len(fold_dirs)
-    fig, axes = plt.subplots(1, n, figsize=(5 * n, 4.5), sharey=True)
-    if n == 1:
-        axes = [axes]
+    ncols = 2
+    nrows = math.ceil(n / ncols)
+
+    fig, axes = plt.subplots(
+        nrows,
+        ncols,
+        figsize=(6 * ncols, 4.5 * nrows),
+        sharey=True
+    )
+    # Flatten to a simple list
+    axes = np.atleast_1d(axes).ravel()
+
+    for ax in axes[n:]:
+        ax.set_visible(False)
+    #if n == 1:
+    #    axes = [axes]
 
     is_comparison = any(isinstance(dir_entry, dict) for _, dir_entry in fold_dirs)
 
@@ -1021,7 +1073,7 @@ class ExecutionLayer:
             y_val,
             n_repeats=n_repeats,
             random_state=42,
-            n_jobs=4
+            n_jobs=1
         )
 
         # Get feature names safely
