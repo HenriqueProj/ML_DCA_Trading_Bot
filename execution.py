@@ -1096,21 +1096,51 @@ class ExecutionLayer:
 
 
     def grid_search_dca_params(X_with_metadata, param_grid=None):
+        """
+        Ranks combos lexicographically by (sharpe, calmar, max_drawdown), in
+        that priority order — no scoring/blending, just an ordered sort. All
+        three are "higher is better" as stored (max_drawdown is negative, so
+        less-negative sorts first).
+        """
         if param_grid is None:
             param_grid = {
                 'conf_thresholds': [
+                    # --- original ---
                     (0.55, 0.75),
                     (0.6, 0.8),
                     (0.6, 0.9),
+                    (0.6, 0.7),
                     (0.55, 0.85),
+                    (0.55, 0.7),
+
+                    # --- narrow / tight bands: stress-test the boundary rule ---
+                    (0.55, 0.6),
+                    (0.6, 0.65),
+                    (0.65, 0.7),
+                    (0.7, 0.75),
+
+                    # --- conservative: higher bar on both ends ---
+                    (0.7, 0.85),
+
+                    # --- Only one boundary testing ---
+                    (0.5, 0.7),
+                    (0.5, 0.8),
                 ],
-                'tranche_counts': [
-                    (6, 4, 3),  # low_conf, mid_conf, high_conf tranches
+
+                # (low_conf, mid_conf, high_conf) tranche counts
+                'tranche_counts': [ # Only includes boundaries separated by 1
+                    # --- original ---
+                    (6, 5, 4),
                     (5, 4, 3),
-                    (5, 3, 2),
                     (4, 3, 2),
-                ],
-                #'per_stock_allocation': [0.03, 0.05, 0.07],
+                    #(6, 4, 3),
+                    #(5, 3, 2),
+
+                    # --- finer granularity at low end ---
+                    (8, 7, 6),
+                    (7, 6, 5),
+
+    ],
             }
 
         # Use a validation window (e.g. first 50% of test period)
@@ -1118,18 +1148,15 @@ class ExecutionLayer:
         mid_date = dates[len(dates) // 2]
         val_data = X_with_metadata[X_with_metadata['date'] <= mid_date]
 
-        best_params = None
-        best_sharpe = -np.inf
         results = []
-
         combos = list(itertools.product(
             param_grid['conf_thresholds'],
             param_grid['tranche_counts'],
-            #param_grid['per_stock_allocation'],
         ))
         print(f"Testing {len(combos)} combinations...")
 
-        #for thresholds, tranches, allocation in combos:
+        METRIC_KEYS = ['sharpe', 'sortino', 'calmar', 'cagr', 'total_return', 'max_drawdown']
+
         for thresholds, tranches in combos:
             final_capital, risk_stats = ExecutionLayer.simulate_portfolio(
                 val_data,
@@ -1142,40 +1169,47 @@ class ExecutionLayer:
                 }
             )
 
-            # risk_stats is keyed by curve name; "Portfolio" is the strategy curve
-            sharpe = (
-                risk_stats.get("Portfolio", {}).get("sharpe", float("-inf"))
-                if risk_stats else float("-inf")
-            )
-            if sharpe != sharpe:  # NaN guard (e.g. degenerate/too-short run)
-                sharpe = float("-inf")
+            port_stats = risk_stats.get("Portfolio", {}) if risk_stats else {}
+            metrics = {k: port_stats.get(k, float("nan")) for k in METRIC_KEYS}
 
             results.append({
-                'thresholds': thresholds,
-                'tranches': tranches,
-                #'allocation': allocation,
-                'sharpe': sharpe,
+                'thresholds':    thresholds,
+                'tranches':      tranches,
                 'final_capital': final_capital,
+                **metrics,
             })
 
-            if sharpe > best_sharpe:
-                best_sharpe = sharpe
-                best_params = results[-1]
+        results_df = pd.DataFrame(results)
 
-        results_df = pd.DataFrame(results).sort_values('sharpe', ascending=False)
-        print(f"\nBest params: {best_params}")
-        print(f"Best Sharpe: {best_sharpe:.3f}")
-        print(results_df.head(10))
+        # NaN guard for the sort keys only — degenerate/too-short runs shouldn't
+        # win a tie just because NaN sorts oddly.
+        sort_df = results_df.copy()
+        for col in ('sharpe', 'calmar', 'max_drawdown'):
+            sort_df[col] = sort_df[col].fillna(float('-inf'))
+
+        order = sort_df.sort_values(
+            ['sharpe', 'calmar', 'max_drawdown'],
+            ascending=[False, False, False],
+        ).index
+
+        results_df = results_df.loc[order].reset_index(drop=True)
+
+        best_row = results_df.iloc[0]
+        print(f"\nBest params (sharpe > calmar > max_dd): "
+            f"thresholds={best_row['thresholds']}  tranches={best_row['tranches']}")
+        print(f"  sharpe={best_row['sharpe']:.3f}  calmar={best_row['calmar']:.3f}  "
+            f"max_dd={_pct(best_row['max_drawdown'])}  sortino={best_row['sortino']:.3f}  "
+            f"cagr={_pct(best_row['cagr'])}")
+        print(results_df.head(10).to_string(index=False))
 
         best_dca_params = {
-            'conf_low':      best_params['thresholds'][0],
-            'conf_high':     best_params['thresholds'][1],
-            'tranches_low':  best_params['tranches'][0],
-            'tranches_mid':  best_params['tranches'][1],
-            'tranches_high': best_params['tranches'][2],
+            'conf_low':      best_row['thresholds'][0],
+            'conf_high':     best_row['thresholds'][1],
+            'tranches_low':  best_row['tranches'][0],
+            'tranches_mid':  best_row['tranches'][1],
+            'tranches_high': best_row['tranches'][2],
         }
         return best_dca_params, results_df
-        
 
     # Uses (open price * volume) heuristic to approximate company size
     def _weighted_allocation(
