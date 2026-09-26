@@ -98,8 +98,11 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
         ):
             t_acc = accuracy_score(y_train, estimator.predict(X_train))
             v_acc = accuracy_score(y_test,  estimator.predict(X_test))
+            proba = estimator.predict_proba(X_test)[:, 1]
+            pct   = np.percentile(proba, [10, 50, 90])
             print(f"\n=== {name.upper()} ===")
             print(f"  Train: {t_acc:.4f}  |  Test: {v_acc:.4f}  |  Gap: {(t_acc-v_acc)*100:.1f}pp")
+            print(f"  Proba: mean={proba.mean():.4f}  p10={pct[0]:.4f}  p50={pct[1]:.4f}  p90={pct[2]:.4f}")
             print(classification_report(y_test, estimator.predict(X_test),
                                          target_names=['Down', 'Up']))
 
@@ -966,8 +969,8 @@ if __name__ == "__main__":
     #run("sweep_horizons_walk_forward")
     #run("sweep_member_thresholds")
     #run("walk_forward")
-    run("grid_search")
-    #run("tune")
+    #run("grid_search")
+    run("tune")
     #run("importances")
     #run("compare_models")
     #run("compare_strategies")

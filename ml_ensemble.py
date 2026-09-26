@@ -145,26 +145,27 @@ class Ensemble():
             eval_metric='logloss',
             random_state=42,
 
-            n_estimators = 100,
-            eta=0.08391443937750391,
-            max_depth=6,
-            min_child_weight=178.66237424496816,
-            colsample_bytree=0.3535229285552793,
-            subsample=0.7107415639377032,
-            reg_alpha=0.0005052138353225115,
-            reg_lambda=63.790132662168396,
+            scale_pos_weight=1.0070956365758812,
+            n_estimators = 600,
+            eta=0.029341017214507468,
+            max_depth=3,
+            min_child_weight=4.259141855541386,
+            colsample_bytree=0.6724095352073649,
+            subsample=0.3229706636521729,
+            reg_alpha=0.0002239169493733135,
+            reg_lambda=74.79625875840645,
         )
         xgb_params.update(self.best_params.get('xgb', {}))  # <-- override with tuned values if present
 
         rf_params = dict(
             random_state=42,
 
-            n_estimators=800,
+            n_estimators=700,
             class_weight='balanced_subsample',
             max_depth=4,
-            max_features='sqrt',
-            min_samples_leaf=40,
-            min_samples_split=100,
+            max_features='log2',
+            min_samples_leaf=180,
+            min_samples_split=140,
         )
 
         rf_params.update(self.best_params.get('rf', {}))
@@ -268,7 +269,7 @@ class Ensemble():
             if len(train_idx) and len(test_idx):
                 yield train_idx, test_idx
 
-    def tune(self, X_train, y_train, X_with_metadata, models=['xgb', 'rf'], horizon=14):
+    def tune(self, X_train, y_train, X_with_metadata, models=['xgb'], horizon=14):
         """Optuna-based tuner.
 
         Search space mirrors tune_grid's param_grid for each model, but every
@@ -380,7 +381,10 @@ class Ensemble():
                     objective='binary:logistic',
                     eval_metric='logloss',
                     random_state=42,
-
+                    
+                    scale_pos_weight=trial.suggest_float(
+                        'scale_pos_weight', 1.0, 10.0, log=True
+                    ),
                     n_estimators=trial.suggest_int(
                         'n_estimators', 100, 1000, step=100
                     ),
@@ -412,7 +416,7 @@ class Ensemble():
                 return scores['sharpe']
 
             # More training as it takes very little time
-            results['xgb'] = run_study(xgb_objective, n_trials=200, name='xgb')
+            results['xgb'] = run_study(xgb_objective, n_trials=500, name='xgb')
 
 
         if 'rf' in models:

@@ -868,12 +868,16 @@ def plot_drawdowns(dates, curves, save_path, graph_to_file=True):
 def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/comparisons', metric='sharpe'):
     """
     Load equity_curves.csv + meta.json for each run under `results_root`
-    (or just the ones in `run_names`), overlay portfolio curves, and print
-    a metrics comparison table sorted by `metric`.
+    (or just the ones in `run_names`), overlay portfolio curves *and* the
+    S&P basket, and print a metrics comparison table sorted by `metric`.
 
-    This is a cross-run *comparison* plot (like plot_walk_forward_folds), not
-    an individual per-run plot, so it always saves to `out_dir` regardless of
-    any `graph_to_file` setting — there's no interactive-vs-file toggle here.
+    The S&P basket is the same underlying market data regardless of which
+    strategy produced it (same reasoning as the benchmark lines in
+    plot_walk_forward_folds), so it's drawn once — from the first run whose
+    equity_curves.csv has an `sp_basket` column — rather than once per run.
+    The metrics table gets a matching "S&P basket" row, pulled from that
+    same run's `risk_stats` in meta.json, so Sharpe/CAGR/etc. can be
+    compared directly against each strategy.
     """
     os.makedirs(out_dir, exist_ok=True)
 
@@ -885,6 +889,9 @@ def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/compari
 
     curves = {}
     rows = []
+    sp_curve = None
+    sp_row = None
+
     for name in run_names:
         run_dir = os.path.join(results_root, name)
         eq_path = os.path.join(run_dir, "equity_curves.csv")
@@ -908,6 +915,21 @@ def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/compari
             "total_return": port_stats.get("total_return"),
         })
 
+        # S&P is the same market data no matter which strategy produced the
+        # run, so only grab it once — from the first run that has it.
+        if sp_curve is None and 'sp_basket' in df.columns:
+            sp_curve = df.set_index('date')['sp_basket']
+            sp_stats = meta.get('risk_stats', {}).get('S&P basket', {})
+            sp_row = {
+                "run": "S&P basket",
+                "final_capital": sp_curve.iloc[-1] if len(sp_curve) else None,
+                "sharpe": sp_stats.get("sharpe"),
+                "sortino": sp_stats.get("sortino"),
+                "cagr": sp_stats.get("cagr"),
+                "max_drawdown": sp_stats.get("max_drawdown"),
+                "total_return": sp_stats.get("total_return"),
+            }
+
     if not curves:
         print("No runs found to compare.")
         return None
@@ -916,6 +938,9 @@ def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/compari
     fig, ax = plt.subplots(figsize=(14, 7))
     for name, series in curves.items():
         ax.plot(series.index, series.values, label=name, linewidth=1.2)
+    if sp_curve is not None:
+        ax.plot(sp_curve.index, sp_curve.values, label="S&P basket",
+                linewidth=1.2, linestyle="--", color="black")
     ax.set_ylabel("Portfolio value")
     ax.legend(fontsize=8)
     ax.grid(linestyle="--", linewidth=0.4, alpha=0.5)
@@ -927,6 +952,8 @@ def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/compari
     print(f"Saved → {out_path}")
 
     # ── Metrics table ─────────────────────────────────────────────────
+    if sp_row is not None:
+        rows.append(sp_row)
     comparison_df = pd.DataFrame(rows).sort_values(metric, ascending=False)
     comparison_df.to_csv(os.path.join(out_dir, "comparison_metrics.csv"), index=False)
     print(comparison_df.to_string(index=False))
@@ -1001,10 +1028,12 @@ def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_b
     benchmark_cols, benchmark_labels = curve_cols[1:], labels[1:]
     benchmark_styles = ["--", ":", "-."]
 
-    for ax, (fold_label, dir_entry) in zip(axes, fold_dirs):
+    for i, (ax, (fold_label, dir_entry)) in enumerate(zip(axes, fold_dirs), start=1):
+        display_label = f"Fold {i}"
+
         if is_comparison:
             if not dir_entry:
-                ax.set_title(f"{fold_label}\n(missing data)")
+                ax.set_title(f"{display_label}\n(missing data)")
                 ax.axis("off")
                 continue
 
@@ -1032,7 +1061,7 @@ def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_b
         else:
             csv_path = os.path.join(dir_entry, "equity_curves.csv")
             if not os.path.exists(csv_path):
-                ax.set_title(f"{fold_label}\n(missing data)")
+                ax.set_title(f"{display_label}\n(missing data)")
                 ax.axis("off")
                 continue
 
@@ -1041,7 +1070,7 @@ def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_b
                 if col in df.columns:
                     ax.plot(df["date"], df[col], linewidth=1.2, label=label)
 
-        ax.set_title(fold_label, fontsize=10)
+        ax.set_title(display_label, fontsize=10)
         ax.tick_params(axis="x", labelrotation=45, labelsize=7)
         ax.grid(linestyle="--", linewidth=0.4, alpha=0.5)
 
@@ -1257,8 +1286,8 @@ class ExecutionLayer:
 
         if dca_params is None:
             dca_params = {
-                'conf_low': 0.55, 'conf_high': 0.75,
-                'tranches_low': 4, 'tranches_mid': 3, 'tranches_high': 2,
+                'conf_low': 0.6, 'conf_high': 0.7, #! Change high?
+                'tranches_low': 6, 'tranches_mid': 5, 'tranches_high': 4,
             }
 
         if run_name is None:

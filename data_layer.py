@@ -579,8 +579,8 @@ class DataLayer:
         df = pd.concat([df, adx], axis=1)  # Adds ADX_14, DMP_14, DMN_14
         
         # DMI features
-        #df['DMI_diff'] = df['DMP_14'] - df['DMN_14']  # Directional difference
-        #df['DMI_strength'] = (df['DMP_14'] + df['DMN_14']) / 2  # Average directional strength
+        df['DMI_diff'] = df['DMP_14'] - df['DMN_14']  # Directional difference
+        df['DMI_strength'] = (df['DMP_14'] + df['DMN_14']) / 2  # Average directional strength
         
         
         # ============= PRICE-BASED FEATURES =============
@@ -692,42 +692,53 @@ class DataLayer:
         
         feature_columns = [
             # Price-based
-            'Returns', 'volume_Change', 
-            #'high-low', 'close-open',
+            #'Returns', 'volume_Change',
+            'high-low', #'close-open',
 
             # Moving Averages
             'SMA_20', 'SMA_50', 'SMA_200',
-            'EMA_12', 'EMA_26', 'EMA_200',
-            #'SMA_20_50_ratio', 'SMA_50_200_ratio', 
-            #'EMA_12_26_ratio', 'EMA_50_200_ratio', 
+            #'EMA_12', 
+            'EMA_26', 'EMA_200',
+            'SMA_20_50_ratio', 'SMA_50_200_ratio',
+            #'EMA_12_26_ratio', 'EMA_50_200_ratio',
 
+            # MA Slope & Extension
             'SMA_50_slope', 'SMA_200_slope', 'EMA_200_slope',
 
             # Momentum
-            'RSI_14',
-            'STOCHk_14_3_3', 'STOCHd_14_3_3',
-            # 'RSI_7',
-            # removed: Williams_%R (never generated)
+            'RSI_7', 
+            #'RSI_14',
+            #'STOCHk_14_3_3', 
+            'STOCHd_14_3_3',
 
-            # MACD (histogram)
-            'MACDh_12_26_9', 'MACD_12_26_9', #'MACDs_12_26_9',
-            #'MACD_histogram_change', 
-            # 'MACD_signal_diff', 
+            # MACD
+            #'MACDh_12_26_9',
+            'MACD_12_26_9',
+            'MACDs_12_26_9',
+            #'MACD_histogram_change',
+            #'MACD_signal_diff',
 
             # Volatility
-            #'ATR_14', 'ATR_7', 'ATR_percent',
+            'BB_position',
             #'BB_width',
+            'ATR_14',
+            'ATR_7',
+            'ATR_percent',
             'BBP_20_2.0_2.0',
 
-            # volume
-            'OBV_ratio',
-            'volume_ratio', 'volume_ROC',
+            # Volume
+            #'OBV_ratio',
+            #'volume_ratio',
+            'volume_ROC',
 
-            # DMI/ADX
-            'ADX_14', 'DMP_14', 
-            #'DMN_14',
-            #'DMI_diff', 'DMI_strength'
+            # DMI / ADX
+            'ADX_14',
+            'DMP_14',
+            'DMN_14',
+            'DMI_diff',
+            #'DMI_strength',
         ]
+
         
         feature_columns.extend(FUNDAMENTAL_FEATURES)
 

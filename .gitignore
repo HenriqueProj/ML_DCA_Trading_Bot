@@ -1,6 +1,6 @@
-*.joblib
+CaseStudies
 __pycache__
 Data/
 out*
-*.ipynb*
+*.joblib
 *.txt
