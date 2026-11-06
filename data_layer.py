@@ -121,8 +121,7 @@ class DataLayer:
                 df = df.sort_values("date").reset_index(drop=True)
 
                 # --- SPLIT / DIVIDEND ADJUSTMENT ---
-                # The raw OHLC columns have discontinuities. 
-                # adjusted_close is continuous, so rescale the whole OHLC bar by the same factor.   
+                # ! THIS IS DATASET-SPECIFIC
                 if "adjusted_close" in df.columns:
                     factor = df["close"] / df["adjusted_close"]
                     factor = factor.replace([np.inf, -np.inf], np.nan).ffill().bfill()
@@ -130,6 +129,8 @@ class DataLayer:
                         if _col in df.columns:
                             df[_col] = df[_col] / factor
                     df["close"] = df["adjusted_close"]
+                    
+                    # ! DATASET CAN HAVE VOLUME ALREADY ADJUSTED
                     df["volume"] = df["volume"] * factor  # keep price*volume comparable
                 
                 # --- END SPLIT / DIVIDEND ADJUSTMENT ---
@@ -357,6 +358,97 @@ class DataLayer:
 
         return splits
     
+    
+    def split_data_walk_forward_test(X, y, X_with_metadata, fold: int, n_folds: int = 5,
+                                     horizon: int = 14, top_frac=0.5,
+                                     test_size=TEST_SIZE, window=None):
+        """
+        Walk-forward restricted to the held-out TEST region.
+
+        The test region is exactly the `test_dates` produced by `split_data`
+        (last ~test_size of the timeline, after the train/validation blocks and
+        their horizon gaps). It is cut into `n_folds` contiguous chunks; fold i
+        tests on chunk i and trains on ALL data strictly before that chunk
+        (minus a `horizon`-day embargo), so train/validation and earlier test
+        chunks are all available for training.
+
+        window: optional int. If set, use a fixed rolling window of the last
+                `window` dates (after the embargo) instead of an expanding one.
+        """
+        assert 2 <= fold <= n_folds, f"fold must be between 1 and {n_folds}"
+
+        if not X_with_metadata.index.equals(y.index):
+            X_with_metadata = X_with_metadata.reset_index(drop=True)
+            y = y.reset_index(drop=True)
+
+        data = pd.concat([X_with_metadata, y], axis=1)
+        unique_dates = np.array(sorted(data['date'].unique()))
+
+        # --- Same date arithmetic as split_data, so "test" means the same thing ---
+        split_idx        = int(len(unique_dates) * (1 - test_size))
+        remaining_dates  = unique_dates[split_idx + horizon:]
+        split_val_idx    = int(len(remaining_dates) * 0.5)
+        test_dates       = remaining_dates[split_val_idx + horizon:]
+
+        # --- Chunk the test region ---
+        chunk_size  = len(test_dates) / n_folds
+        start_idx   = int((fold - 1) * chunk_size)
+        end_idx     = int(fold * chunk_size)
+        fold_test_dates = test_dates[start_idx:end_idx]
+        test_start_date = fold_test_dates[0]
+        test_end_date   = fold_test_dates[-1]
+
+        test_data  = data[(data['date'] >= test_start_date) & (data['date'] <= test_end_date)]
+        train_data = data[data['date'].isin(test_dates[:start_idx])]
+
+        # --- Volatility universe from data strictly before this fold's test start ---
+        universe = DataLayer._select_volatility_universe(data, test_start_date, top_frac)
+        train_data = train_data[train_data['Stock'].isin(universe)]
+        test_data  = test_data[test_data['Stock'].isin(universe)]
+
+        # --- Embargo: drop last `horizon` train dates so labels can't peek into test ---
+        train_unique_dates = np.array(sorted(train_data['date'].unique()))
+        if horizon > 0 and len(train_unique_dates) > horizon:
+            train_unique_dates = train_unique_dates[:-horizon]
+        elif horizon > 0:
+            train_unique_dates = train_unique_dates[:0]
+
+        # Optional fixed rolling window
+        if window is not None:
+            train_unique_dates = train_unique_dates[-window:]
+
+        train_data = train_data[train_data['date'].isin(train_unique_dates)]
+
+        feature_columns  = X.columns.tolist()
+        metadata_columns = ['Stock', 'date', 'open', 'close', 'volume']
+        all_columns      = metadata_columns + feature_columns
+
+        def make_split(df):
+            return {
+                'X':               df[feature_columns].reset_index(drop=True),
+                'y':               df['Target'].reset_index(drop=True).astype(int),
+                'X_with_metadata': df[all_columns].reset_index(drop=True)
+            }
+
+        # --- Clip bounds fit on TRAIN only ---
+        clip_bounds = DataLayer.fit_clip_bounds(train_data, feature_columns)
+        train_data  = DataLayer.apply_clip_bounds(train_data, clip_bounds)
+        test_data   = DataLayer.apply_clip_bounds(test_data, clip_bounds)
+
+        splits = {'train': make_split(train_data), 'test': make_split(test_data)}
+
+        print(f"\n=== Test-region walk-forward fold {fold}/{n_folds} "
+              f"({'rolling' if window else 'expanding'} window) ===")
+        for name, df in [('train', train_data), ('test', test_data)]:
+            print(f"  {name:6s}: {df['date'].min()} → {df['date'].max()}  "
+                  f"({len(splits[name]['X'])} samples)")
+        print("\n  Class distribution:")
+        for name in ['train', 'test']:
+            dist = splits[name]['y'].value_counts(normalize=True).sort_index().to_dict()
+            print(f"    {name.capitalize()}: { {c: f'{v:.1%}' for c, v in dist.items()} }")
+
+        return splits
+
 
     def split_data_kfold_adjacent(X, y, X_with_metadata, fold: int, k: int = 5, random_state=42, top_frac=0.5, horizon: int = 14):
         """

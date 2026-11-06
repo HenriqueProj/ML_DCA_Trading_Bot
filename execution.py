@@ -792,32 +792,27 @@ def print_risk_report(dates, curves, rf_annual=0.0, benchmark_name="S&P basket")
 
 def print_yearly_returns(dates, curves):
     """
-    Year-by-year (independent) returns for each curve in `curves`.
+    Year-by-year (independent) returns AND max drawdown for each curve.
 
-    "Independent" means each calendar year is scored on its own: the return
-    for a given year is that year's own last value / that year's own first
-    value - 1, using whichever entries in `dates` fall in that year. Years
-    are NOT chained/compounded together — a bad year doesn't drag down or
-    inflate the number shown for the next year.
+    Each calendar year is scored on its own:
+      - return  = that year's last value / that year's first value - 1
+      - max DD  = worst peak-to-trough decline using only that year's values
+                  (the running peak resets on the first day of each year)
 
-    Parameters
-    ----------
-    dates  : list of datetime-like, one per curve entry
-    curves : dict {name: list of daily values}, same length/order as dates
-
-    Returns a dict {year: {name: return_fraction}}.
+    Returns {year: {name: {"return": float, "max_dd": float}}}.
     """
     df = pd.DataFrame({"date": pd.to_datetime(pd.Series(list(dates)))})
     for name, eq in curves.items():
         df[name] = pd.Series(eq, dtype=float).values
     df["year"] = df["date"].dt.year
 
+    col_w = 20
     print("\n" + "=" * 88)
-    print("  YEAR-BY-YEAR RETURNS  (each year scored independently, not compounded)")
+    print("  YEAR-BY-YEAR RETURNS & MAX DRAWDOWN  (each year scored independently)")
     print("=" * 88)
-    header = f"  {'YEAR':<8}" + "".join(f"{name:>20}" for name in curves)
-    print(header)
-    print("  " + "-" * (8 + 20 * len(curves)))
+    print(f"  {'YEAR':<8}" + "".join(f"{name:>{col_w}}" for name in curves))
+    print(f"  {'':<8}" + "".join(f"{'return / max DD':>{col_w}}" for _ in curves))
+    print("  " + "-" * (8 + col_w * len(curves)))
 
     yearly_stats = {}
     for year, grp in df.groupby("year"):
@@ -827,11 +822,13 @@ def print_yearly_returns(dates, curves):
             series = grp[name].dropna()
             if len(series) >= 2 and series.iloc[0]:
                 ret = float(series.iloc[-1] / series.iloc[0] - 1.0)
+                mdd = max_drawdown(series.to_numpy())[0]
             else:
-                ret = float("nan")
-            yearly_stats[year][name] = ret
-            row_cells.append(_pct(ret))
-        print(f"  {year:<8}" + "".join(f"{cell:>20}" for cell in row_cells))
+                ret, mdd = float("nan"), float("nan")
+            yearly_stats[year][name] = {"return": ret, "max_dd": mdd}
+            cell = f"{_pct(ret)} / {_pct(mdd)}".replace("+", "")
+            row_cells.append(cell)
+        print(f"  {year:<8}" + "".join(f"{cell:>{col_w}}" for cell in row_cells))
     print("=" * 88)
     return yearly_stats
 
@@ -938,9 +935,9 @@ def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/compari
     fig, ax = plt.subplots(figsize=(14, 7))
     for name, series in curves.items():
         ax.plot(series.index, series.values, label=name, linewidth=1.2)
-    if sp_curve is not None:
-        ax.plot(sp_curve.index, sp_curve.values, label="S&P basket",
-                linewidth=1.2, linestyle="--", color="black")
+    #if sp_curve is not None:
+    #    ax.plot(sp_curve.index, sp_curve.values, label="S&P basket",
+    #            linewidth=1.2, linestyle="--", color="black")
     ax.set_ylabel("Portfolio value")
     ax.legend(fontsize=8)
     ax.grid(linestyle="--", linewidth=0.4, alpha=0.5)
@@ -952,8 +949,8 @@ def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/compari
     print(f"Saved → {out_path}")
 
     # ── Metrics table ─────────────────────────────────────────────────
-    if sp_row is not None:
-        rows.append(sp_row)
+    #if sp_row is not None:
+    #    rows.append(sp_row)
     comparison_df = pd.DataFrame(rows).sort_values(metric, ascending=False)
     comparison_df.to_csv(os.path.join(out_dir, "comparison_metrics.csv"), index=False)
     print(comparison_df.to_string(index=False))

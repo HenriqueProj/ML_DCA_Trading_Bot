@@ -145,15 +145,15 @@ class Ensemble():
             eval_metric='logloss',
             random_state=42,
 
-            scale_pos_weight=1.0070956365758812,
+            scale_pos_weight=1.001127708215545,
             n_estimators = 600,
-            eta=0.029341017214507468,
+            eta=0.025834462835018734,
             max_depth=3,
-            min_child_weight=4.259141855541386,
-            colsample_bytree=0.6724095352073649,
-            subsample=0.3229706636521729,
-            reg_alpha=0.0002239169493733135,
-            reg_lambda=74.79625875840645,
+            min_child_weight=2.718292754996249,
+            colsample_bytree=0.6669180789932206,
+            subsample=0.3956090017583718,
+            reg_alpha=0.0001969410611223268,
+            reg_lambda=114.521584708027464,
         )
         xgb_params.update(self.best_params.get('xgb', {}))  # <-- override with tuned values if present
 

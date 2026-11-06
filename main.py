@@ -118,7 +118,11 @@ def full_diagnostic(model, splits, fold_label: str = "single") -> dict:
 
 # ── walk-forward ───────────────────────────────────────────────────────────────
 
-def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None, top_frac=0.5, horizon=14, dca_params=None, enable_stop_loss=True, models=None, run_name=None):
+def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_params=None, top_frac=0.5, horizon=14, dca_params=None, enable_stop_loss=True, models=None, run_name=None, n_folds=5, window=None):
+    DataLayer.load_and_prepare_data(
+        create_splits=True, save_splits=True, top_frac=top_frac, min_members=100
+    )
+    
     X, y, X_with_metadata = DataLayer.load_data_csvs()
 
     model_tag = "_".join(models) if models else "ensemble"
@@ -132,13 +136,14 @@ def simulate_portfolio_walk_forward(graph_to_file, weighted_allocation, best_par
     all_scores: list[dict] = []
     fold_dirs: list[tuple] = []          # ← new: collect (label, dir) per fold
 
-    for fold in range(2, 6):
+    for fold in range(2, n_folds + 1):
         print(f"\n{'#'*60}")
         print(f"  WALK-FORWARD  fold {fold}/5  ({run_tag})")
         print(f"{'#'*60}")
 
-        current_split = DataLayer.split_data_kfold(
-            X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
+        current_split = DataLayer.split_data_walk_forward_test(
+            X, y, X_with_metadata, fold=fold, n_folds=n_folds,
+            top_frac=top_frac, horizon=horizon, window=window
         )
 
         model_file = f'Data/Tests/fold_{fold}/{run_tag}_fold_{fold}.joblib'
@@ -426,7 +431,9 @@ def compare_strategies_walk_forward(
         enable_stop_loss=True,
         best_params=None,
         models=None,
-        compare_out_dir='Data/comparisons'):
+        compare_out_dir='Data/comparisons',
+        n_folds = 5,
+        window=None):
     """
     Walk-forward counterpart to `compare_strategies`: runs each strategy
     variant in `strategies` across the SAME walk-forward folds (fold 2..5,
@@ -460,7 +467,7 @@ def compare_strategies_walk_forward(
     X, y, X_with_metadata = DataLayer.load_data_csvs()
 
     # fold -> {strategy_label: fold_plots_dir}, built up as each strategy runs
-    fold_dirs_by_fold: dict = {fold: {} for fold in range(2, 6)}
+    fold_dirs_by_fold: dict = {fold: {} for fold in range(2, n_folds + 1)}
     all_scores: list[dict] = []
 
     for strat in strategies:
@@ -478,13 +485,14 @@ def compare_strategies_walk_forward(
         print(f"  WALK-FORWARD STRATEGY: {strat_run_name}")
         print(f"{'#'*60}")
 
-        for fold in range(2, 6):
+        for fold in range(2, n_folds + 1):
             print(f"\n{'-'*60}")
             print(f"  {strat_run_name}  —  fold {fold}/5")
             print(f"{'-'*60}")
 
-            current_split = DataLayer.split_data_kfold(
-                X, y, X_with_metadata, fold=fold, k=5, top_frac=top_frac, horizon=horizon
+            current_split = DataLayer.split_data_walk_forward_test(
+                X, y, X_with_metadata, fold=fold, n_folds=n_folds,
+                top_frac=top_frac, horizon=horizon, window=window
             )
 
             model_file = f'Data/Tests/fold_{fold}/{strat_run_name}_fold_{fold}.joblib'
@@ -547,7 +555,9 @@ def run(
     results_root='Data/runs',
     strategies=None,
     compare_out_dir='Data/comparisons',
-    compare_metric='sharpe'):
+    compare_metric='sharpe',
+    n_folds=5,
+    window=None):
     """
     Choose what to run by passing a mode string:
 
@@ -667,7 +677,13 @@ def run(
                 X=splits['train']['X'],
                 y=splits['train']['y'],
             )
-            ExecutionLayer.simulate_portfolio(splits["validation"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation)
+
+            NO_TRANCHES = {
+                'conf_low': 0.55, 'conf_high': 0.75,
+                'tranches_low': 1, 'tranches_mid': 1, 'tranches_high': 1,
+            }
+
+            ExecutionLayer.simulate_portfolio(splits["validation"]["X_with_metadata"], graph_to_file=graph_to_file, weighted_allocation=weighted_allocation, enable_stop_loss=False, dca_params=NO_TRANCHES)
             full_diagnostic(ensemble, splits)
 
     elif mode == "sweep_horizons_walk_forward":
@@ -867,7 +883,10 @@ def run(
         full_diagnostic(Ensemble(), splits)
 
     elif mode == "walk_forward":
-        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation, best_params=best_params, top_frac=top_frac, dca_params=dca_params, enable_stop_loss=enable_stop_loss, models=models, run_name=run_name)
+        simulate_portfolio_walk_forward(graph_to_file, weighted_allocation=weighted_allocation,
+            best_params=best_params, top_frac=top_frac, horizon=horizon, dca_params=dca_params,
+            enable_stop_loss=enable_stop_loss, models=models, run_name=run_name,
+                n_folds=n_folds, window=window)
 
     elif mode == "grid_search":
         splits = DataLayer.load_splits_from_csv()
@@ -951,6 +970,8 @@ def run(
             best_params=best_params,
             models=models,
             compare_out_dir=compare_out_dir,
+            n_folds=n_folds,
+            window=window,
         )
 
     else:
@@ -969,8 +990,8 @@ if __name__ == "__main__":
     #run("sweep_horizons_walk_forward")
     #run("sweep_member_thresholds")
     #run("walk_forward")
-    #run("grid_search")
     run("tune")
+    run("grid_search")
     #run("importances")
     #run("compare_models")
     #run("compare_strategies")
