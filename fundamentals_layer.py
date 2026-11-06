@@ -50,7 +50,8 @@ FUNDAMENTAL_FEATURES = [
     "op_income_growth_1y",  # (op_ttm - op_ttm_4q_ago) / |revenue_ttm|  -> profit growth, sign-safe
     "op_income_growth_1q",  # (op_ttm - op_ttm_1q_ago) / |revenue_ttm|  -> near-term profit momentum
     #"op_margin_chg_1y",     # operating-margin change vs 4 quarters ago (margin expansion/contraction)
-    #"op_margin_accel",      # change in the margin trend (2nd derivative) -> accelerating/decelerating
+    "op_margin_chg_1q",      # change in the margin trend (2nd derivative) -> accelerating/decelerating
+    #"revenue_ttm_growth_1q"
 ]
 
 
@@ -124,7 +125,10 @@ def load_fundamentals_for_stock(code, fund_dir=DEFAULT_FUND_DIR, filing_lag_days
     fund["op_income_growth_1y"] = (op - op.shift(4)) / scale           # sign-safe profit growth (YoY)
     fund["op_income_growth_1q"] = (op - op.shift(1)) / scale           # near-term profit momentum (QoQ)
     fund["op_margin_chg_1y"] = op_margin - op_margin.shift(4)          # margin expansion/contraction
-    fund["op_margin_accel"] = fund["op_margin_chg_1y"] - fund["op_margin_chg_1y"].shift(4)  # 2nd derivative
+    fund["op_margin_chg_1q"] = op_margin - op_margin.shift(1)
+    fund["revenue_ttm_growth_1q"] = (
+        rev - rev.shift(1)
+    ) / rev.shift(1).abs()
 
     keep = ["avail_date"] + FUNDAMENTAL_FEATURES
     out = fund[keep].copy()

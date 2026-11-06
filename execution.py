@@ -9,6 +9,22 @@ import matplotlib.pyplot as plt
 from sklearn.inspection import permutation_importance
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
+import json
+from datetime import datetime
+
+def build_run_id(dca_params, weighted_allocation=False, enable_stop_loss=True, tag=None):
+    """Deterministic-ish name from the config, plus a timestamp so re-runs don't collide."""
+    parts = []
+    if tag:
+        parts.append(tag)
+    parts.append(f"cl{dca_params['conf_low']}_ch{dca_params['conf_high']}")
+    parts.append(f"tr{dca_params['tranches_low']}-{dca_params['tranches_mid']}-{dca_params['tranches_high']}")
+    if weighted_allocation:
+        parts.append("wavg")
+    if not enable_stop_loss:
+        parts.append("nosl")
+    parts.append(datetime.now().strftime("%Y%m%d_%H%M%S"))
+    return "_".join(parts)
 
 # ── Magnificent 7 ──────────────────────────────────────────────────────────────
 MAG7 = {"AAPL", "MSFT", "NVDA", "GOOGL", "GOOG", "AMZN", "META", "TSLA"}
@@ -59,10 +75,14 @@ def build_full_universe_benchmark(prices, unique_dates, base=1000):
     return curve.tolist()
     
 
-def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices, save_path):
+def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices, save_path, graph_to_file=True):
     """
     Bar chart of daily entries/exits with S&P normalised index on a twin axis.
- 
+
+    This is an "individual" (per-run) plot, so it respects `graph_to_file`
+    just like the main portfolio-vs-S&P plot in simulate_portfolio: saved to
+    `save_path` when True, shown interactively (plt.show()) when False.
+
     Parameters
     ----------
     unique_dates  : list of datetime-like  – one per trading day
@@ -70,6 +90,7 @@ def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices
     daily_exits   : list[int]              – number of positions closed each day
     sp_prices     : list[float]            – normalised S&P basket value (base=1000)
     save_path     : str
+    graph_to_file : bool                   – save to `save_path` if True, else plt.show()
     """
     x = np.arange(len(unique_dates))
     bar_w = 0.4
@@ -108,9 +129,12 @@ def plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices
                loc='upper left', fontsize=9, framealpha=0.7)
  
     fig.tight_layout()
-    fig.savefig(save_path, dpi=150)
+    if graph_to_file:
+        fig.savefig(save_path, dpi=150)
+        print(f"Saved → {save_path}")
+    else:
+        plt.show()
     plt.close(fig)
-    print(f"Saved → {save_path}")
 
 
 
@@ -198,10 +222,204 @@ def _print_mag7_summary(trade_log):
         print(f"  Mag7 avg exit P&L : {sum(all_pnl)/len(all_pnl):+.1f}%")
     print("═" * 72)
 
-def _print_stock_frequency_report(trade_log: list):
+# ── Execution-layer report: DCA tranches & stop-losses ─────────────────────────
+def _pair_trades(trade_log):
+    """
+    Pair each buy with its matching sell/stop_loss, FIFO per stock.
+
+    Returns a list of dicts carrying everything needed for the execution
+    report: stock, entry/exit price, action ('sell' or 'stop_loss'), the
+    confidence and tranche count the position was ENTERED with, capital
+    invested, and the resulting P&L%.
+    """
+    from collections import defaultdict
+
+    buys_q = defaultdict(list)
+    pairs = []
+    for e in trade_log:
+        if e["action"] == "buy":
+            buys_q[e["stock"]].append(e)
+        elif e["action"] in ("sell", "stop_loss") and buys_q[e["stock"]]:
+            buy = buys_q[e["stock"]].pop(0)
+            entry = buy["entry"]
+            exit_p = e.get("exit", entry)
+            pnl = (exit_p / entry - 1) * 100 if entry else float("nan")
+            pairs.append({
+                "stock":     e["stock"],
+                "entry":     entry,
+                "exit":      exit_p,
+                "action":    e["action"],
+                "conf":      buy.get("conf", float("nan")),
+                "tranches":  buy.get("tranches", 1),
+                "invested":  buy.get("invested", float("nan")),
+                "pnl_pct":   pnl,
+                "buy_date":  buy.get("date"),
+                "exit_date": e.get("date"),
+            })
+    return pairs
+
+
+def print_execution_report(trade_log):
+    """
+    Execution-layer report: how DCA (tranche) sizing and stop-losses were
+    actually used over the run, and how each performed.
+
+    Covers:
+      - how many buys were split into DCA tranches vs bought in one shot,
+        the tranche-count distribution, and capital deployed each way
+      - completed-trade win rate / avg P&L split by DCA vs lump-sum entry
+      - stop-loss frequency (as a share of all exits), their P&L, and
+        which stocks got stopped out most
+      - how many stopped-out stocks were later re-bought (post-cooldown)
+
+    Returns a small summary dict for programmatic use.
+    """
+    from collections import defaultdict
+
+    buys  = [e for e in trade_log if e["action"] == "buy"]
+    sells = [e for e in trade_log if e["action"] == "sell"]
+    stops = [e for e in trade_log if e["action"] == "stop_loss"]
+    pairs = _pair_trades(trade_log)
+
+    dca_buys  = [b for b in buys if b.get("tranches", 1) > 1]
+    lump_buys = [b for b in buys if b.get("tranches", 1) <= 1]
+
+    print("\n" + "=" * 88)
+    print("  EXECUTION LAYER REPORT  (DCA tranches & stop-losses)")
+    print("=" * 88)
+
+    # ── Tranche / DCA usage ──────────────────────────────────────────────
+    print("\n  Tranche usage")
+    print("  " + "-" * 44)
+    if buys:
+        print(f"  Total buys                 : {len(buys)}")
+        print(f"  DCA buys (>1 tranche)      : {len(dca_buys):>5}  "
+              f"({100 * len(dca_buys) / len(buys):5.1f}%)")
+        print(f"  Lump-sum buys (1 tranche)  : {len(lump_buys):>5}  "
+              f"({100 * len(lump_buys) / len(buys):5.1f}%)")
+
+        tranche_counts = defaultdict(int)
+        for b in buys:
+            tranche_counts[b.get("tranches", 1)] += 1
+        print("\n  Tranche-count distribution")
+        for t in sorted(tranche_counts):
+            n = tranche_counts[t]
+            print(f"    {t:>2} tranche(s) : {n:>5}  ({100 * n / len(buys):5.1f}%)")
+
+        avg_tranches_all = sum(b.get("tranches", 1) for b in buys) / len(buys)
+        print(f"\n  Avg tranches / buy (all)   : {avg_tranches_all:.2f}")
+        if dca_buys:
+            avg_tranches_dca = sum(b["tranches"] for b in dca_buys) / len(dca_buys)
+            print(f"  Avg tranches / DCA buy     : {avg_tranches_dca:.2f}")
+
+        total_invested = sum(b.get("invested", 0) for b in buys)
+        dca_invested   = sum(b.get("invested", 0) for b in dca_buys)
+        lump_invested  = sum(b.get("invested", 0) for b in lump_buys)
+        if total_invested:
+            print(f"\n  Capital deployed via DCA   : ${dca_invested:>10,.2f}  "
+                  f"({100 * dca_invested / total_invested:5.1f}%)")
+            print(f"  Capital deployed lump-sum  : ${lump_invested:>10,.2f}  "
+                  f"({100 * lump_invested / total_invested:5.1f}%)")
+
+        dca_conf  = [b["conf"] for b in dca_buys  if b.get("conf") == b.get("conf")]
+        lump_conf = [b["conf"] for b in lump_buys if b.get("conf") == b.get("conf")]
+        if dca_conf:
+            print(f"\n  Avg confidence, DCA buys   : {sum(dca_conf) / len(dca_conf):.3f}")
+        if lump_conf:
+            print(f"  Avg confidence, lump buys  : {sum(lump_conf) / len(lump_conf):.3f}")
+    else:
+        print("  No buys recorded.")
+
+    # ── Completed-trade P&L, split by entry style ────────────────────────
+    dca_pairs  = [p for p in pairs if p["tranches"] > 1]
+    lump_pairs = [p for p in pairs if p["tranches"] <= 1]
+
+    print("\n  Completed-trade P&L by entry style")
+    print("  " + "-" * 44)
+    for label, grp in (("DCA entries", dca_pairs), ("Lump-sum entries", lump_pairs)):
+        if grp:
+            pnl  = [p["pnl_pct"] for p in grp]
+            wins = sum(1 for p in pnl if p > 0)
+            print(f"  {label:<18}: {len(grp):>4} trades   win rate {100 * wins / len(grp):5.1f}%   "
+                  f"avg P&L {sum(pnl) / len(pnl):+6.2f}%")
+        else:
+            print(f"  {label:<18}: no completed trades")
+
+    # ── Stop-loss usage ───────────────────────────────────────────────────
+    total_exits = len(sells) + len(stops)
+    print("\n  Stop-loss usage")
+    print("  " + "-" * 44)
+    print(f"  Total exits                : {total_exits}")
+    stop_share = f"{100 * len(stops) / total_exits:5.1f}% of exits" if total_exits else "n/a"
+    print(f"  Stop-losses triggered       : {len(stops):>5}  ({stop_share})")
+    print(f"  Regular sells               : {len(sells):>5}")
+
+    stop_pairs = [p for p in pairs if p["action"] == "stop_loss"]
+    sell_pairs = [p for p in pairs if p["action"] == "sell"]
+
+    if stop_pairs:
+        pnl = [p["pnl_pct"] for p in stop_pairs]
+        print(f"\n  Avg P&L on stop-losses      : {sum(pnl) / len(pnl):+6.2f}%")
+        print(f"  Best / worst stop-loss      : {max(pnl):+6.2f}% / {min(pnl):+6.2f}%")
+
+        by_stock = defaultdict(int)
+        for p in stop_pairs:
+            by_stock[p["stock"]] += 1
+        top_stopped = sorted(by_stock.items(), key=lambda x: x[1], reverse=True)[:10]
+        print("\n  Most-stopped-out stocks:")
+        for stock, n in top_stopped:
+            print(f"    {stock:<8} {n:>3} stop-loss(es)")
+    if sell_pairs:
+        pnl = [p["pnl_pct"] for p in sell_pairs]
+        print(f"\n  Avg P&L on regular sells    : {sum(pnl) / len(pnl):+6.2f}%")
+
+    # ── Re-entries after a stop-loss (i.e. survived the cooldown) ────────
+    reentries = 0
+    stopped_stocks = set(p["stock"] for p in stop_pairs)
+    if stopped_stocks:
+        for stock in stopped_stocks:
+            stock_events = sorted(
+                [e for e in trade_log if e["stock"] == stock],
+                key=lambda e: e["date"],
+            )
+            for i, e in enumerate(stock_events):
+                if e["action"] == "stop_loss":
+                    later_buy = any(
+                        e2["action"] == "buy" and e2["date"] > e["date"]
+                        for e2 in stock_events[i + 1:]
+                    )
+                    if later_buy:
+                        reentries += 1
+        print(f"\n  Stop-loss events later re-entered (post-cooldown): {reentries} "
+              f"of {len(stop_pairs)}")
+
+    print("=" * 88)
+
+    return {
+        "total_buys":        len(buys),
+        "dca_buys":          len(dca_buys),
+        "lump_buys":         len(lump_buys),
+        "total_sells":       len(sells),
+        "total_stop_losses": len(stops),
+        "stop_loss_reentries": reentries,
+    }
+
+def _print_stock_frequency_report(trade_log: list, min_trades_for_pnl_rank=1, top_n=10):
     """
     Prints which stocks were picked most, with win-rate and avg P&L.
+    Then prints the best/worst performing stocks ranked by AVERAGE P&L
+    (not frequency), separately from the frequency table above.
+
     Pairs every buy with its matching sell/stop by stock name (FIFO).
+
+    Parameters
+    ----------
+    min_trades_for_pnl_rank : int
+        Minimum completed trades a stock needs to appear in the avg-P&L
+        ranking. Use >1 to filter out one-off flukes; default 1 includes
+        everything.
+    top_n : int
+        How many stocks to show in each of the best/worst lists.
     """
     from collections import defaultdict
 
@@ -234,6 +452,7 @@ def _print_stock_frequency_report(trade_log: list):
         if pnl > 0:
             s["wins"] += 1
 
+    # ── Frequency-ranked table (unchanged) ──────────────────────────────
     ranked = sorted(stats.items(), key=lambda x: x[1]["trades"], reverse=True)
 
     print("\n" + "═" * 72)
@@ -257,6 +476,131 @@ def _print_stock_frequency_report(trade_log: list):
     print(f"  Overall avg P&L      : {sum(all_pnl)/len(all_pnl):+.2f}%")
     print("═" * 72)
 
+    # ── Best / worst by AVERAGE P&L (not frequency) ─────────────────────
+    eligible = {
+        stock: s for stock, s in stats.items()
+        if s["trades"] >= min_trades_for_pnl_rank
+    }
+
+    if not eligible:
+        return stats
+
+    by_avg_pnl = sorted(
+        eligible.items(),
+        key=lambda x: sum(x[1]["pnl"]) / len(x[1]["pnl"]),
+        reverse=True,
+    )
+
+    def _pnl_row(stock, s):
+        avg_pnl = sum(s["pnl"]) / len(s["pnl"])
+        win_pct = 100 * s["wins"] / s["trades"]
+        m7_tag  = " ★" if stock in MAG7 else ""
+        print(f"  {stock:<8} {avg_pnl:>+8.1f}%  {s['trades']:>6} trades   "
+              f"win {win_pct:>5.0f}%   best {max(s['pnl']):>+6.1f}%   "
+              f"worst {min(s['pnl']):>+6.1f}%{m7_tag}")
+
+    filt_note = "" if min_trades_for_pnl_rank <= 1 else f"  (min {min_trades_for_pnl_rank} trades)"
+    print("\n" + "═" * 72)
+    print(f"  BEST / WORST STOCKS BY AVERAGE P&L{filt_note}")
+    print("═" * 72)
+
+    print(f"\n  TOP {min(top_n, len(by_avg_pnl))} — highest average P&L")
+    print(f"  {'STOCK':<8} {'AVG P&L':>9}  {'':>6}        {'':>4}        {'':>5}        {'':>5}")
+    for stock, s in by_avg_pnl[:top_n]:
+        _pnl_row(stock, s)
+
+    print(f"\n  BOTTOM {min(top_n, len(by_avg_pnl))} — lowest average P&L")
+    for stock, s in by_avg_pnl[-top_n:][::-1]:
+        _pnl_row(stock, s)
+
+    print("═" * 72)
+    
+    # ── Rank by cumulative trade P&L ─────────────────────────────────────
+    by_cumulative_pnl = sorted(
+        stats.items(),
+        key=lambda x: sum(x[1]["pnl"]),
+        reverse=True,
+    )
+
+    print("\n" + "═" * 72)
+    print("  STOCKS BY CUMULATIVE TRADE P&L")
+    print("═" * 72)
+
+    print(
+        f"  {'STOCK':<8} "
+        f"{'TRADES':>7} "
+        f"{'AVG P&L':>10} "
+        f"{'CUM P&L':>10} "
+        f"{'WIN%':>7}"
+    )
+
+    print(
+        f"  {'─'*8} "
+        f"{'─'*7} "
+        f"{'─'*10} "
+        f"{'─'*10} "
+        f"{'─'*7}"
+    )
+
+    for stock, s in by_cumulative_pnl[:top_n]:
+        avg_pnl = sum(s["pnl"]) / len(s["pnl"])
+        cumulative_pnl = sum(s["pnl"])
+        win_pct = 100 * s["wins"] / s["trades"]
+
+        m7_tag = " ★" if stock in MAG7 else ""
+
+        print(
+            f"  {stock:<8} "
+            f"{s['trades']:>7} "
+            f"{avg_pnl:>+9.1f}% "
+            f"{cumulative_pnl:>+9.1f}% "
+            f"{win_pct:>6.0f}%"
+            f"{m7_tag}"
+        )
+
+    print("═" * 72)
+
+    # ── Worst performers by cumulative trade P&L ─────────────────────────
+    print("\n" + "═" * 72)
+    print("  STOCKS BY CUMULATIVE TRADE P&L (WORST)")
+    print("═" * 72)
+
+    print(
+        f"  {'STOCK':<8} "
+        f"{'TRADES':>7} "
+        f"{'AVG P&L':>10} "
+        f"{'CUM P&L':>10} "
+        f"{'WIN%':>7}"
+    )
+
+    print(
+        f"  {'─'*8} "
+        f"{'─'*7} "
+        f"{'─'*10} "
+        f"{'─'*10} "
+        f"{'─'*7}"
+    )
+
+    for stock, s in by_cumulative_pnl[-top_n:][::-1]:
+        avg_pnl = sum(s["pnl"]) / len(s["pnl"])
+        cumulative_pnl = sum(s["pnl"])
+        win_pct = 100 * s["wins"] / s["trades"]
+
+        m7_tag = " ★" if stock in MAG7 else ""
+
+        print(
+            f"  {stock:<8} "
+            f"{s['trades']:>7} "
+            f"{avg_pnl:>+9.1f}% "
+            f"{cumulative_pnl:>+9.1f}% "
+            f"{win_pct:>6.0f}%"
+            f"{m7_tag}"
+        )
+
+    print("═" * 72)
+    
+    return stats
+    
 # ── Risk / performance metrics ────────────────────────────────────────────────
 TRADING_DAYS = 252
 
@@ -446,8 +790,56 @@ def print_risk_report(dates, curves, rf_annual=0.0, benchmark_name="S&P basket")
     return stats
 
 
-def plot_drawdowns(dates, curves, save_path):
-    """Equity curves (top) and drawdown curves (bottom) for each series."""
+def print_yearly_returns(dates, curves):
+    """
+    Year-by-year (independent) returns AND max drawdown for each curve.
+
+    Each calendar year is scored on its own:
+      - return  = that year's last value / that year's first value - 1
+      - max DD  = worst peak-to-trough decline using only that year's values
+                  (the running peak resets on the first day of each year)
+
+    Returns {year: {name: {"return": float, "max_dd": float}}}.
+    """
+    df = pd.DataFrame({"date": pd.to_datetime(pd.Series(list(dates)))})
+    for name, eq in curves.items():
+        df[name] = pd.Series(eq, dtype=float).values
+    df["year"] = df["date"].dt.year
+
+    col_w = 20
+    print("\n" + "=" * 88)
+    print("  YEAR-BY-YEAR RETURNS & MAX DRAWDOWN  (each year scored independently)")
+    print("=" * 88)
+    print(f"  {'YEAR':<8}" + "".join(f"{name:>{col_w}}" for name in curves))
+    print(f"  {'':<8}" + "".join(f"{'return / max DD':>{col_w}}" for _ in curves))
+    print("  " + "-" * (8 + col_w * len(curves)))
+
+    yearly_stats = {}
+    for year, grp in df.groupby("year"):
+        yearly_stats[year] = {}
+        row_cells = []
+        for name in curves:
+            series = grp[name].dropna()
+            if len(series) >= 2 and series.iloc[0]:
+                ret = float(series.iloc[-1] / series.iloc[0] - 1.0)
+                mdd = max_drawdown(series.to_numpy())[0]
+            else:
+                ret, mdd = float("nan"), float("nan")
+            yearly_stats[year][name] = {"return": ret, "max_dd": mdd}
+            cell = f"{_pct(ret)} / {_pct(mdd)}".replace("+", "")
+            row_cells.append(cell)
+        print(f"  {year:<8}" + "".join(f"{cell:>{col_w}}" for cell in row_cells))
+    print("=" * 88)
+    return yearly_stats
+
+
+def plot_drawdowns(dates, curves, save_path, graph_to_file=True):
+    """
+    Equity curves (top) and drawdown curves (bottom) for each series.
+
+    Individual (per-run) plot: respects `graph_to_file` — saved to `save_path`
+    when True, shown interactively (plt.show()) when False.
+    """
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(14, 8), sharex=True,
                                    gridspec_kw={"height_ratios": [2, 1]})
     for name, eq in curves.items():
@@ -463,10 +855,241 @@ def plot_drawdowns(dates, curves, save_path):
     ax2.grid(linestyle="--", linewidth=0.4, alpha=0.5)
     fig.autofmt_xdate()
     fig.tight_layout()
-    fig.savefig(save_path, dpi=150)
+    if graph_to_file:
+        fig.savefig(save_path, dpi=150)
+        print(f"Saved → {save_path}")
+    else:
+        plt.show()
+    plt.close(fig)
+
+def compare_runs(run_names=None, results_root='Data/runs', out_dir='Data/comparisons', metric='sharpe'):
+    """
+    Load equity_curves.csv + meta.json for each run under `results_root`
+    (or just the ones in `run_names`), overlay portfolio curves *and* the
+    S&P basket, and print a metrics comparison table sorted by `metric`.
+
+    The S&P basket is the same underlying market data regardless of which
+    strategy produced it (same reasoning as the benchmark lines in
+    plot_walk_forward_folds), so it's drawn once — from the first run whose
+    equity_curves.csv has an `sp_basket` column — rather than once per run.
+    The metrics table gets a matching "S&P basket" row, pulled from that
+    same run's `risk_stats` in meta.json, so Sharpe/CAGR/etc. can be
+    compared directly against each strategy.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+
+    if run_names is None:
+        run_names = sorted(
+            d for d in os.listdir(results_root)
+            if os.path.isdir(os.path.join(results_root, d))
+        )
+
+    curves = {}
+    rows = []
+    sp_curve = None
+    sp_row = None
+
+    for name in run_names:
+        run_dir = os.path.join(results_root, name)
+        eq_path = os.path.join(run_dir, "equity_curves.csv")
+        meta_path = os.path.join(run_dir, "meta.json")
+        if not (os.path.exists(eq_path) and os.path.exists(meta_path)):
+            print(f"Skipping {name}: missing equity_curves.csv or meta.json")
+            continue
+
+        df = pd.read_csv(eq_path, parse_dates=['date'])
+        meta = json.load(open(meta_path))
+
+        curves[name] = df.set_index('date')['portfolio']
+        port_stats = meta.get('risk_stats', {}).get('Portfolio', {})
+        rows.append({
+            "run": name,
+            "final_capital": meta.get("final_capital"),
+            "sharpe": port_stats.get("sharpe"),
+            "sortino": port_stats.get("sortino"),
+            "cagr": port_stats.get("cagr"),
+            "max_drawdown": port_stats.get("max_drawdown"),
+            "total_return": port_stats.get("total_return"),
+        })
+
+        # S&P is the same market data no matter which strategy produced the
+        # run, so only grab it once — from the first run that has it.
+        if sp_curve is None and 'sp_basket' in df.columns:
+            sp_curve = df.set_index('date')['sp_basket']
+            sp_stats = meta.get('risk_stats', {}).get('S&P basket', {})
+            sp_row = {
+                "run": "S&P basket",
+                "final_capital": sp_curve.iloc[-1] if len(sp_curve) else None,
+                "sharpe": sp_stats.get("sharpe"),
+                "sortino": sp_stats.get("sortino"),
+                "cagr": sp_stats.get("cagr"),
+                "max_drawdown": sp_stats.get("max_drawdown"),
+                "total_return": sp_stats.get("total_return"),
+            }
+
+    if not curves:
+        print("No runs found to compare.")
+        return None
+
+    # ── Overlay plot ──────────────────────────────────────────────────
+    fig, ax = plt.subplots(figsize=(14, 7))
+    for name, series in curves.items():
+        ax.plot(series.index, series.values, label=name, linewidth=1.2)
+    #if sp_curve is not None:
+    #    ax.plot(sp_curve.index, sp_curve.values, label="S&P basket",
+    #            linewidth=1.2, linestyle="--", color="black")
+    ax.set_ylabel("Portfolio value")
+    ax.legend(fontsize=8)
+    ax.grid(linestyle="--", linewidth=0.4, alpha=0.5)
+    fig.autofmt_xdate()
+    fig.tight_layout()
+    out_path = os.path.join(out_dir, "portfolio_overlay.png")
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    print(f"Saved → {out_path}")
+
+    # ── Metrics table ─────────────────────────────────────────────────
+    #if sp_row is not None:
+    #    rows.append(sp_row)
+    comparison_df = pd.DataFrame(rows).sort_values(metric, ascending=False)
+    comparison_df.to_csv(os.path.join(out_dir, "comparison_metrics.csv"), index=False)
+    print(comparison_df.to_string(index=False))
+
+    return comparison_df
+
+def plot_walk_forward_folds(fold_dirs, save_path, curve_cols=("portfolio", "sp_basket"),
+                             labels=("Portfolio", "S&P basket")):
+    """
+    fold_dirs : list of (fold_label, dir_entry) tuples. `dir_entry` can be
+                EITHER a single directory path (single-strategy mode, the
+                original behaviour) OR a dict of {strategy_label: dir_path}
+                (comparison mode, new). Every dir_path must contain an
+                equity_curves.csv (as written by simulate_portfolio).
+
+        Single-strategy mode — one run's curves per fold:
+            [("Fold 2", "Data/Tests/fold_2/ensemble"),
+             ("Fold 3", "Data/Tests/fold_3/ensemble"), ...]
+            Each fold's subplot draws `curve_cols` (e.g. portfolio, sp_basket,
+            mag7_basket) as separate lines.
+
+        Comparison mode — several strategies' curves per fold, overlaid:
+            [("Fold 2", {"baseline": "Data/Tests/fold_2/baseline",
+                          "no_dca":   "Data/Tests/fold_2/no_dca"}),
+             ("Fold 3", {"baseline": "Data/Tests/fold_3/baseline",
+                          "no_dca":   "Data/Tests/fold_3/no_dca"}), ...]
+            Each fold's subplot overlays every strategy's `curve_cols[0]`
+            (i.e. "portfolio") line, colour-coded and labelled by strategy
+            name, consistent across folds. The remaining `curve_cols` (the
+            benchmarks, e.g. S&P/Mag7 baskets) are drawn once per fold as
+            shared dashed reference lines — they're the same underlying
+            market data regardless of which strategy produced them, so only
+            one strategy's copy (the first with usable data) is used.
+
+    Plots each fold's curves in its own subplot, side by side, sharing the
+    y-axis scale (so relative performance is visually comparable) but each
+    keeping its own independent x-axis (dates differ per fold).
+
+    This is the walk-forward *concatenated/overlay* plot, so — unlike each
+    fold's individual portfolio_vs_sp500.png (which respects `graph_to_file`
+    inside simulate_portfolio) — it always saves to `save_path` and has no
+    graph_to_file toggle of its own.
+    """
+    n = len(fold_dirs)
+    ncols = 2
+    nrows = math.ceil(n / ncols)
+
+    fig, axes = plt.subplots(
+        nrows,
+        ncols,
+        figsize=(6 * ncols, 4.5 * nrows),
+        sharey=True
+    )
+    # Flatten to a simple list
+    axes = np.atleast_1d(axes).ravel()
+
+    for ax in axes[n:]:
+        ax.set_visible(False)
+    #if n == 1:
+    #    axes = [axes]
+
+    is_comparison = any(isinstance(dir_entry, dict) for _, dir_entry in fold_dirs)
+
+    strategy_color = {}
+    color_cycle = plt.cm.tab10.colors
+
+    def _color_for(strategy_label):
+        if strategy_label not in strategy_color:
+            strategy_color[strategy_label] = color_cycle[len(strategy_color) % len(color_cycle)]
+        return strategy_color[strategy_label]
+
+    benchmark_cols, benchmark_labels = curve_cols[1:], labels[1:]
+    benchmark_styles = ["--", ":", "-."]
+
+    for i, (ax, (fold_label, dir_entry)) in enumerate(zip(axes, fold_dirs), start=1):
+        display_label = f"Fold {i}"
+
+        if is_comparison:
+            if not dir_entry:
+                ax.set_title(f"{display_label}\n(missing data)")
+                ax.axis("off")
+                continue
+
+            benchmark_drawn = False
+            for strategy_label, dir_path in dir_entry.items():
+                csv_path = os.path.join(dir_path, "equity_curves.csv")
+                if not os.path.exists(csv_path):
+                    print(f"  [{fold_label}] Skipping '{strategy_label}': missing equity_curves.csv")
+                    continue
+
+                df = pd.read_csv(csv_path, parse_dates=["date"])
+                if curve_cols[0] in df.columns:
+                    ax.plot(df["date"], df[curve_cols[0]], linewidth=1.4,
+                            label=strategy_label, color=_color_for(strategy_label))
+
+                # Benchmarks (S&P/Mag7 baskets) don't depend on the strategy —
+                # same market data for that fold — so draw them once, from
+                # whichever strategy's file we hit first.
+                if not benchmark_drawn:
+                    for col, label, style in zip(benchmark_cols, benchmark_labels, benchmark_styles):
+                        if col in df.columns:
+                            ax.plot(df["date"], df[col], linewidth=1.1, linestyle=style,
+                                     color="black", label=label)
+                    benchmark_drawn = True
+        else:
+            csv_path = os.path.join(dir_entry, "equity_curves.csv")
+            if not os.path.exists(csv_path):
+                ax.set_title(f"{display_label}\n(missing data)")
+                ax.axis("off")
+                continue
+
+            df = pd.read_csv(csv_path, parse_dates=["date"])
+            for col, label in zip(curve_cols, labels):
+                if col in df.columns:
+                    ax.plot(df["date"], df[col], linewidth=1.2, label=label)
+
+        ax.set_title(display_label, fontsize=10)
+        ax.tick_params(axis="x", labelrotation=45, labelsize=7)
+        ax.grid(linestyle="--", linewidth=0.4, alpha=0.5)
+
+    axes[0].set_ylabel("Value (base 1,000)")
+
+    # Collect legend entries across all axes and de-duplicate by label, since
+    # in comparison mode different folds can skip different strategies.
+    seen, handles, labels_ = set(), [], []
+    for ax in axes:
+        for handle, label in zip(*ax.get_legend_handles_labels()):
+            if label not in seen:
+                seen.add(label)
+                handles.append(handle)
+                labels_.append(label)
+
+    fig.legend(handles, labels_, loc="upper center", ncol=max(len(labels_), 1), fontsize=9, bbox_to_anchor=(0.5, 1.05))
+    title = "Walk-forward: strategy comparison per fold" if is_comparison else "Walk-forward: equity curves per fold (independent)"
+    fig.suptitle(title, y=1.1, fontsize=12)
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved → {save_path}")
-
 
 class ExecutionLayer:
     def print_feature_importances(model, X_val, y_val, n_repeats=10):
@@ -476,7 +1099,7 @@ class ExecutionLayer:
             y_val,
             n_repeats=n_repeats,
             random_state=42,
-            n_jobs=4
+            n_jobs=1
         )
 
         # Get feature names safely
@@ -499,21 +1122,51 @@ class ExecutionLayer:
 
 
     def grid_search_dca_params(X_with_metadata, param_grid=None):
+        """
+        Ranks combos lexicographically by (sharpe, calmar, max_drawdown), in
+        that priority order — no scoring/blending, just an ordered sort. All
+        three are "higher is better" as stored (max_drawdown is negative, so
+        less-negative sorts first).
+        """
         if param_grid is None:
             param_grid = {
                 'conf_thresholds': [
+                    # --- original ---
                     (0.55, 0.75),
                     (0.6, 0.8),
                     (0.6, 0.9),
+                    (0.6, 0.7),
                     (0.55, 0.85),
+                    (0.55, 0.7),
+
+                    # --- narrow / tight bands: stress-test the boundary rule ---
+                    (0.55, 0.6),
+                    (0.6, 0.65),
+                    (0.65, 0.7),
+                    (0.7, 0.75),
+
+                    # --- conservative: higher bar on both ends ---
+                    (0.7, 0.85),
+
+                    # --- Only one boundary testing ---
+                    (0.5, 0.7),
+                    (0.5, 0.8),
                 ],
-                'tranche_counts': [
-                    (6, 4, 3),  # low_conf, mid_conf, high_conf tranches
+
+                # (low_conf, mid_conf, high_conf) tranche counts
+                'tranche_counts': [ # Only includes boundaries separated by 1
+                    # --- original ---
+                    (6, 5, 4),
                     (5, 4, 3),
-                    (5, 3, 2),
                     (4, 3, 2),
-                ],
-                #'per_stock_allocation': [0.03, 0.05, 0.07],
+                    #(6, 4, 3),
+                    #(5, 3, 2),
+
+                    # --- finer granularity at low end ---
+                    (8, 7, 6),
+                    (7, 6, 5),
+
+    ],
             }
 
         # Use a validation window (e.g. first 50% of test period)
@@ -521,20 +1174,17 @@ class ExecutionLayer:
         mid_date = dates[len(dates) // 2]
         val_data = X_with_metadata[X_with_metadata['date'] <= mid_date]
 
-        best_params = None
-        best_capital = -np.inf
         results = []
-
         combos = list(itertools.product(
             param_grid['conf_thresholds'],
             param_grid['tranche_counts'],
-            #param_grid['per_stock_allocation'],
         ))
         print(f"Testing {len(combos)} combinations...")
 
-        #for thresholds, tranches, allocation in combos:
+        METRIC_KEYS = ['sharpe', 'sortino', 'calmar', 'cagr', 'total_return', 'max_drawdown']
+
         for thresholds, tranches in combos:
-            final_capital, _stats = ExecutionLayer.simulate_portfolio(
+            final_capital, risk_stats = ExecutionLayer.simulate_portfolio(
                 val_data,
                 dca_params={
                     'conf_low': thresholds[0],
@@ -545,31 +1195,47 @@ class ExecutionLayer:
                 }
             )
 
+            port_stats = risk_stats.get("Portfolio", {}) if risk_stats else {}
+            metrics = {k: port_stats.get(k, float("nan")) for k in METRIC_KEYS}
+
             results.append({
-                'thresholds': thresholds,
-                'tranches': tranches,
-                #'allocation': allocation,
+                'thresholds':    thresholds,
+                'tranches':      tranches,
                 'final_capital': final_capital,
+                **metrics,
             })
 
-            if final_capital > best_capital:
-                best_capital = final_capital
-                best_params = results[-1]
+        results_df = pd.DataFrame(results)
 
-        results_df = pd.DataFrame(results).sort_values('final_capital', ascending=False)
-        print(f"\nBest params: {best_params}")
-        print(f"Best final capital: {best_capital:.2f}")
-        print(results_df.head(10))
+        # NaN guard for the sort keys only — degenerate/too-short runs shouldn't
+        # win a tie just because NaN sorts oddly.
+        sort_df = results_df.copy()
+        for col in ('sharpe', 'calmar', 'max_drawdown'):
+            sort_df[col] = sort_df[col].fillna(float('-inf'))
+
+        order = sort_df.sort_values(
+            ['sharpe', 'calmar', 'max_drawdown'],
+            ascending=[False, False, False],
+        ).index
+
+        results_df = results_df.loc[order].reset_index(drop=True)
+
+        best_row = results_df.iloc[0]
+        print(f"\nBest params (sharpe > calmar > max_dd): "
+            f"thresholds={best_row['thresholds']}  tranches={best_row['tranches']}")
+        print(f"  sharpe={best_row['sharpe']:.3f}  calmar={best_row['calmar']:.3f}  "
+            f"max_dd={_pct(best_row['max_drawdown'])}  sortino={best_row['sortino']:.3f}  "
+            f"cagr={_pct(best_row['cagr'])}")
+        print(results_df.head(10).to_string(index=False))
 
         best_dca_params = {
-            'conf_low':      best_params['thresholds'][0],
-            'conf_high':     best_params['thresholds'][1],
-            'tranches_low':  best_params['tranches'][0],
-            'tranches_mid':  best_params['tranches'][1],
-            'tranches_high': best_params['tranches'][2],
+            'conf_low':      best_row['thresholds'][0],
+            'conf_high':     best_row['thresholds'][1],
+            'tranches_low':  best_row['tranches'][0],
+            'tranches_mid':  best_row['tranches'][1],
+            'tranches_high': best_row['tranches'][2],
         }
         return best_dca_params, results_df
-        
 
     # Uses (open price * volume) heuristic to approximate company size
     def _weighted_allocation(
@@ -599,13 +1265,14 @@ class ExecutionLayer:
 
 
     def simulate_portfolio(
-            df_, 
-            start_date=None, 
-            end_date=None, 
-            dca_params=None,                
-            file='ensemble.joblib',  
-            plots_dir='Data', 
-            graph_to_file=True, 
+            df_,
+            start_date=None,
+            end_date=None,
+            dca_params=None,
+            file='ensemble.joblib',
+            results_root='Data/runs',      # ← new: base folder for all runs
+            run_name=None,                 # ← new: if None, auto-generated
+            graph_to_file=True,
             weighted_allocation=False,
             risk_free_rate=0.0,
             enable_stop_loss=True
@@ -616,9 +1283,15 @@ class ExecutionLayer:
 
         if dca_params is None:
             dca_params = {
-                'conf_low': 0.55, 'conf_high': 0.75,
-                'tranches_low': 4, 'tranches_mid': 3, 'tranches_high': 2,
+                'conf_low': 0.6, 'conf_high': 0.7, #! Change high?
+                'tranches_low': 6, 'tranches_mid': 5, 'tranches_high': 4,
             }
+
+        if run_name is None:
+            run_name = build_run_id(dca_params, weighted_allocation, enable_stop_loss)
+
+        plots_dir = os.path.join(results_root, run_name)
+        os.makedirs(plots_dir, exist_ok=True)
 
         # Disabled for now
         STOP_LOSS_VALUE = 0.2
@@ -967,6 +1640,8 @@ class ExecutionLayer:
 
         _print_stock_frequency_report(trade_log)
 
+        execution_stats = print_execution_report(trade_log)
+
         # ── Risk metrics: strategy vs S&P basket ────────────────────────────────────
         curves = {
             "Portfolio":  portfolio,
@@ -976,6 +1651,10 @@ class ExecutionLayer:
         risk_stats = print_risk_report(unique_dates, curves,
                                        rf_annual=risk_free_rate,
                                        benchmark_name="S&P basket")
+
+        # ── Year-by-year (independent) returns ──────────────────────────────────
+        yearly_stats = print_yearly_returns(unique_dates, curves)
+
         #if graph_to_file:
         #    plot_drawdowns(unique_dates, curves, f'{plots_dir}/drawdowns.png')
 
@@ -1001,4 +1680,29 @@ class ExecutionLayer:
         #plot_entries_exits_vs_sp(unique_dates, daily_entries, daily_exits, sp_prices,
         #                         save_path=f'{plots_dir}/entries_exits_vs_sp.png')
         
+        with open(os.path.join(plots_dir, "meta.json"), "w") as f:
+            json.dump({
+                "run_name": run_name,
+                "dca_params": dca_params,
+                "weighted_allocation": weighted_allocation,
+                "enable_stop_loss": enable_stop_loss,
+                "risk_free_rate": risk_free_rate,
+                "start_date": str(start_date),
+                "end_date": str(end_date),
+                "final_capital": capital,
+                "risk_stats": {k: {kk: (None if vv != vv else vv) for kk, vv in v.items()
+                                if not isinstance(vv, pd.Timestamp)}
+                            for k, v in risk_stats.items()},
+            }, f, indent=2, default=str)
+
         return capital, risk_stats
+
+
+# `compare_runs` and `plot_walk_forward_folds` are defined above as plain
+# module-level functions (they don't need any ExecutionLayer instance state),
+# but the rest of the codebase calls them as ExecutionLayer.compare_runs(...)
+# and ExecutionLayer.plot_walk_forward_folds(...) for a single, consistent
+# namespace alongside simulate_portfolio and friends. Attach them as static
+# methods so those calls actually resolve.
+ExecutionLayer.compare_runs = staticmethod(compare_runs)
+ExecutionLayer.plot_walk_forward_folds = staticmethod(plot_walk_forward_folds)

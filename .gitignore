@@ -1,6 +1,6 @@
-*.joblib
+*Case*
 __pycache__
 Data/
 out*
-*.ipynb*
+*.joblib
 *.txt
