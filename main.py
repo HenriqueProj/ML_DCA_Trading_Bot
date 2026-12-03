@@ -985,13 +985,19 @@ def run(
 
 if __name__ == "__main__":
     run("train")
+
+    # ── Other modes (uncomment one to use; see README for details) ──
     #run("predict")
+    #run("grid_search")
+    #run("importances")
+    #
+    # Standalone:
+    #run("walk_forward")
+    #run("tune")
     #run("sweep_horizons")
     #run("sweep_horizons_walk_forward")
     #run("sweep_member_thresholds")
-    #run("walk_forward")
-    #run("tune")
-    #run("grid_search")
-    #run("importances")
+    #
+    # Need extra args:
     #run("compare_models")
     #run("compare_strategies")
