@@ -1,6 +1,4 @@
-*Case*
 __pycache__
 Data/
-out*
-*.joblib
-*.txt
+outputs/
+.ipynb_checkpoints/
